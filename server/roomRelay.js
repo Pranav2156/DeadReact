@@ -25,13 +25,18 @@ function encodeFrame(text, opcode = 0x1) {
   return Buffer.concat([header, payload]);
 }
 
-function sendJSON(client, obj) {
+function sendFrame(client, frameBuf) {
   if (!client || client.closed || !client.socket.writable) return;
   try {
-    client.socket.write(encodeFrame(JSON.stringify(obj), 0x1));
+    client.socket.write(frameBuf);
   } catch {
     client.closed = true;
   }
+}
+
+function sendJSON(client, obj) {
+  if (!client || client.closed || !client.socket.writable) return;
+  sendFrame(client, encodeFrame(JSON.stringify(obj), 0x1));
 }
 
 function decodeFrames(state, onMessage, onClose) {
@@ -130,8 +135,9 @@ export function createRoomManager() {
   }
 
   function broadcastRoom(room, msg, exceptId = null) {
+    const frame = encodeFrame(JSON.stringify(msg), 0x1);
     for (const c of room.clients.values()) {
-      if (c.id !== exceptId) sendJSON(c, msg);
+      if (c.id !== exceptId) sendFrame(c, frame);
     }
   }
 
@@ -162,6 +168,11 @@ export function createRoomManager() {
     try {
       msg = JSON.parse(raw);
     } catch {
+      return;
+    }
+
+    if (msg.type === 'ping') {
+      sendJSON(client, { type: 'pong', t: msg.t });
       return;
     }
 
@@ -347,9 +358,31 @@ export function attachRoomRelay(httpServer) {
   httpServer.__deadreactRelayAttached = true;
 
   const manager = createRoomManager();
+  const allSockets = new Set();
+
+  // Keep Render/reverse-proxy WebSocket connections alive every 20s
+  const pingFrame = encodeFrame('hb', 0x9);
+  const hbTimer = setInterval(() => {
+    for (const sock of allSockets) {
+      if (sock.destroyed || !sock.writable) {
+        allSockets.delete(sock);
+        continue;
+      }
+      try {
+        sock.write(pingFrame);
+      } catch {
+        allSockets.delete(sock);
+      }
+    }
+  }, 20000);
+  hbTimer.unref?.();
+
+  httpServer.on('close', () => clearInterval(hbTimer));
   httpServer.on('upgrade', (req, socket, head) => {
     const pathname = (req.url || '').split('?')[0];
     if (pathname === '/ws') {
+      allSockets.add(socket);
+      socket.once('close', () => allSockets.delete(socket));
       manager.handleUpgrade(req, socket, head);
     }
   });

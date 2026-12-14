@@ -421,3 +421,67 @@ test('Production standalone server serves dist/ and /health alongside /ws relay'
     server.close();
   }
 });
+
+test('Host compact world + meta packets sync client state and dead-reckoning', () => {
+  const hostSim = new GameSimulation(null);
+  const clientSim = new GameSimulation(null);
+
+  const sentToClients = [];
+  const sentToHost = [];
+
+  const mockHostNet = {
+    clientId: 'p_1',
+    mode: 'ws',
+    pingMs: 32,
+    onEvent: () => () => {},
+    broadcastFromHost: (payload) => sentToClients.push(payload),
+    sendToHost: () => {},
+  };
+  const mockClientNet = {
+    clientId: 'p_2',
+    mode: 'ws',
+    pingMs: 38,
+    onEvent: () => () => {},
+    broadcastFromHost: () => {},
+    sendToHost: (payload) => sentToHost.push(payload),
+  };
+
+  const room = {
+    code: 'FAST1',
+    hostId: 'p_1',
+    mapId: 'bastion',
+    mode: 'ffa',
+    fillBots: false,
+    botCount: 0,
+    difficulty: 'medium',
+    players: [
+      { id: 'p_1', name: 'HostPlayer', team: 'ffa', weaponId: 'ar' },
+      { id: 'p_2', name: 'JoinPlayer', team: 'ffa', weaponId: 'sniper' },
+    ],
+  };
+
+  hostSim.setMultiplayerSession('host', mockHostNet, room);
+  clientSim.setMultiplayerSession('client', mockClientNet, room);
+
+  hostSim.player.x = 4;
+  hostSim.player.z = -5;
+  hostSim.player.yaw = Math.PI / 2;
+  hostSim.input.forward = true;
+  hostSim.player.vx = 8.0;
+  hostSim.player.kills = 3;
+  hostSim.metaDirty = true;
+
+  hostSim.step(0.045, true);
+  assert.ok(sentToClients.some((p) => p.t === 'w'));
+  assert.ok(sentToClients.some((p) => p.t === 'm'));
+
+  for (const pkt of sentToClients) {
+    clientSim._clientHandleHostMsg(pkt);
+  }
+  clientSim.step(0.033, true);
+
+  const hostRemote = clientSim.remoteActors.get('p_1');
+  assert.ok(hostRemote, 'Client should receive host actor via compact world packet');
+  assert.equal(hostRemote.kills, 3);
+  assert.ok(hostRemote.targetVx > 5.0);
+});

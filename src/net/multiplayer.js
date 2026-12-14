@@ -12,6 +12,8 @@ export class MultiplayerClient {
     this.clientId = null;
     this.room = null;
     this.isHost = false;
+    this.pingMs = null;
+    this._pingTimer = null;
     this.listeners = new Set();
     this.bcRooms = new Map();
     this._pendingConnect = null;
@@ -76,6 +78,7 @@ export class MultiplayerClient {
         this.ws = ws;
         this.mode = 'ws';
         this._pendingConnect = null;
+        this._startPingLoop();
         resolve('ws');
       });
 
@@ -84,6 +87,10 @@ export class MultiplayerClient {
         try {
           msg = JSON.parse(ev.data);
         } catch {
+          return;
+        }
+        if (msg.type === 'pong' && typeof msg.t === 'number') {
+          this.pingMs = Math.max(1, Math.round(performance.now() - msg.t));
           return;
         }
         this._handleServerMsg(msg);
@@ -102,6 +109,11 @@ export class MultiplayerClient {
       ws.addEventListener('close', () => {
         if (this.ws === ws) {
           this.ws = null;
+          this.pingMs = null;
+          if (this._pingTimer) {
+            clearInterval(this._pingTimer);
+            this._pingTimer = null;
+          }
           if (this.room) {
             this.room = null;
             this.isHost = false;
@@ -114,6 +126,17 @@ export class MultiplayerClient {
     const res = await this._pendingConnect;
     this._pendingConnect = null;
     return res;
+  }
+
+  _startPingLoop() {
+    if (this._pingTimer) clearInterval(this._pingTimer);
+    const sendPing = () => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this._sendWS({ type: 'ping', t: performance.now() });
+      }
+    };
+    sendPing();
+    this._pingTimer = setInterval(sendPing, 2500);
   }
 
   _initBroadcastFallback() {

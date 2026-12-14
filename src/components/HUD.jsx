@@ -181,6 +181,16 @@ export default function HUD({ hud, showScoreboard, pointerLocked, mapBlocks, mob
               <span className="score-chip ffa tabular">LEAD {leaderKills}</span>
             </>
           )}
+          {hud.netRole !== 'solo' && hud.pingMs !== null && (
+            <span
+              className="score-chip ffa tabular"
+              style={{
+                color: hud.pingMs < 80 ? '#4ade80' : hud.pingMs < 150 ? '#fbbf24' : '#f87171',
+              }}
+            >
+              {hud.pingMs}ms
+            </span>
+          )}
         </div>
 
         {hud.banner.timer > 0 && hud.banner.text && (

@@ -84,11 +84,15 @@ export default function MatchEndOverlay({ hud, onPlayAgain, onMainMenu, isClient
           </table>
         </div>
 
-        <div style={{ display: 'flex', gap: 10 }}>
-          {!isClientMp && (
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+          {!isClientMp ? (
             <button type="button" className="action-btn" style={{ flex: 1.5 }} onClick={onPlayAgain}>
               PLAY AGAIN
             </button>
+          ) : (
+            <div style={{ flex: 1.5, fontSize: 12, color: '#94a3b8', fontWeight: 700 }}>
+              Waiting for Host to start next round...
+            </div>
           )}
           <button type="button" className="ghost-btn" style={{ flex: 1 }} onClick={onMainMenu}>
             MAIN LOBBY

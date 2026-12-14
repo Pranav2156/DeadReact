@@ -60,6 +60,8 @@ export class GameSimulation {
     this.netClient = null;
     this.netUnsub = null;
     this.netSendAccum = 0;
+    this.metaSendAccum = 0;
+    this.metaDirty = false;
     this.remoteActors = new Map(); // id -> actor state
 
     this.player = this._createPlayer(this.config.primaryWeapon);
@@ -180,6 +182,11 @@ export class GameSimulation {
       targetX: info.x ?? 0,
       targetY: info.y ?? 0,
       targetZ: info.z ?? 0,
+      targetVx: 0,
+      targetVy: 0,
+      targetVz: 0,
+      driftTime: 0,
+      spawnSeq: info.spawnSeq ?? 0,
       vx: 0,
       vy: 0,
       vz: 0,
@@ -342,11 +349,14 @@ export class GameSimulation {
       peer.x = clamp(msg.x, -this.map.halfSize, this.map.halfSize);
       peer.y = clamp(msg.y, -1, 16);
       peer.z = clamp(msg.z, -this.map.halfSize, this.map.halfSize);
+      peer.vx = Number(msg.vx) || 0;
+      peer.vy = Number(msg.vy) || 0;
+      peer.vz = Number(msg.vz) || 0;
       peer.yaw = msg.yaw;
       peer.pitch = msg.pitch;
       peer.crouching = Boolean(msg.crouching);
       peer.weaponId = msg.weaponId || peer.weaponId;
-      peer.moveSpeed = moved * 30;
+      peer.moveSpeed = Math.hypot(peer.vx, peer.vz) || moved * 30;
       if (moved > 0.02) peer.walkPhase += moved * 1.4;
     } else if (msg.t === 'fire') {
       if (!peer.alive || this.matchEnded) return;
@@ -392,10 +402,12 @@ export class GameSimulation {
           peer.hp = Math.min(peer.maxHp, peer.hp + pk.amount);
           pk.active = false;
           pk.respawnTimer = pk.respawn;
+          this.metaDirty = true;
         } else if (pk.type === 'shield' && peer.shield < peer.maxShield) {
           peer.shield = Math.min(peer.maxShield, peer.shield + pk.amount);
           pk.active = false;
           pk.respawnTimer = pk.respawn;
+          this.metaDirty = true;
         }
       }
     }
@@ -403,78 +415,104 @@ export class GameSimulation {
 
   _clientHandleHostMsg(msg) {
     if (!msg) return;
-    if (msg.t === 'world') {
-      this.matchTimeLeft = msg.matchTimeLeft;
-      this.matchEnded = msg.matchEnded;
-      this.winnerText = msg.winnerText || '';
-      this.killfeed = msg.killfeed || [];
-
-      if (msg.pickups) {
-        for (let i = 0; i < this.pickups.length && i < msg.pickups.length; i++) {
-          this.pickups[i].active = msg.pickups[i].active;
-        }
-      }
-
+    if (msg.t === 'w') {
+      this.matchTimeLeft = msg.tm;
       const seen = new Set();
-      for (const a of msg.actors) {
-        if (a.id === this.player.id) {
-          // Authoritative health, kills, deaths, and spawn sync
-          this.player.hp = a.hp;
-          this.player.shield = a.shield;
-          this.player.kills = a.kills;
-          this.player.deaths = a.deaths;
-          this.player.headshots = a.headshots;
-          this.player.damageDealt = a.damageDealt;
-          this.player.spawnProtect = a.spawnProtect;
-          if (!a.alive && this.player.alive) {
+      for (const tup of msg.a) {
+        // [id, x, y, z, vx, vy, vz, yaw, pitch, flags(alive|crouch<<1), hp, sh, wp, spawnSeq, deathOrRespawn]
+        const [id, x, y, z, vx, vy, vz, yaw, pitch, flags, hp, sh, wp, spawnSeq, timerVal] = tup;
+        const alive = (flags & 1) !== 0;
+        const crouching = (flags & 2) !== 0;
+
+        if (id === this.player.id) {
+          this.player.hp = hp;
+          this.player.shield = sh;
+          if (!alive && this.player.alive) {
             this.player.alive = false;
-            this.player.respawnTimer = a.respawnTimer || 1.9;
+            this.player.respawnTimer = timerVal || 1.9;
             this.player.streak = 0;
-          } else if (a.alive && !this.player.alive) {
-            // Respawned by host
+          } else if (alive && (!this.player.alive || (spawnSeq && spawnSeq !== this.player.spawnSeq))) {
             this.player.alive = true;
-            this.player.x = a.x;
-            this.player.y = a.y;
-            this.player.z = a.z;
+            this.player.spawnSeq = spawnSeq;
+            this.player.x = x;
+            this.player.y = y;
+            this.player.z = z;
             this.player.vx = 0;
             this.player.vy = 0;
             this.player.vz = 0;
-            this.player.yaw = a.yaw;
+            this.player.yaw = yaw;
             this.player.slots[0].ammo = WEAPONS[this.player.slots[0].weaponId].magSize;
             this.player.slots[1].ammo = WEAPONS.pistol.magSize;
           }
           continue;
         }
 
-        seen.add(a.id);
-        let ra = this.remoteActors.get(a.id);
+        seen.add(id);
+        let ra = this.remoteActors.get(id);
         if (!ra) {
-          ra = this._createRemoteActor(a);
-          this.remoteActors.set(a.id, ra);
+          ra = this._createRemoteActor({ id, x, y, z, yaw, pitch, hp, shield: sh, alive, crouching, weaponId: wp, spawnSeq });
+          this.remoteActors.set(id, ra);
         }
-        ra.name = a.name;
-        ra.team = a.team;
-        ra.isRemoteHuman = !a.isBot;
-        ra.targetX = a.x;
-        ra.targetY = a.y;
-        ra.targetZ = a.z;
-        ra.targetYaw = a.yaw;
-        ra.targetPitch = a.pitch;
-        ra.crouching = a.crouching;
-        ra.hp = a.hp;
-        ra.shield = a.shield;
-        ra.alive = a.alive;
-        ra.deathTimer = a.deathTimer;
-        ra.weaponId = a.weaponId;
-        ra.kills = a.kills;
-        ra.deaths = a.deaths;
-        ra.headshots = a.headshots;
-        ra.damageDealt = a.damageDealt;
-        ra.spawnProtect = a.spawnProtect;
+        ra.targetX = x;
+        ra.targetY = y;
+        ra.targetZ = z;
+        ra.targetVx = vx;
+        ra.targetVy = vy;
+        ra.targetVz = vz;
+        ra.driftTime = 0;
+        ra.targetYaw = yaw;
+        ra.targetPitch = pitch;
+        ra.crouching = crouching;
+        ra.hp = hp;
+        ra.shield = sh;
+        ra.alive = alive;
+        ra.deathTimer = alive ? 0 : timerVal;
+        ra.weaponId = wp;
+        if (spawnSeq !== ra.spawnSeq) {
+          ra.spawnSeq = spawnSeq;
+          ra.x = x;
+          ra.y = y;
+          ra.z = z;
+        }
       }
 
       for (const id of this.remoteActors.keys()) {
         if (!seen.has(id)) this.remoteActors.delete(id);
+      }
+    } else if (msg.t === 'm') {
+      this.matchTimeLeft = msg.tm;
+      this.matchEnded = msg.end;
+      this.winnerText = msg.win || '';
+      this.killfeed = msg.kf || [];
+      if (msg.pk) {
+        for (let i = 0; i < this.pickups.length && i < msg.pk.length; i++) {
+          this.pickups[i].active = Boolean(msg.pk[i]);
+        }
+      }
+      if (msg.st) {
+        for (const [id, name, isBot, team, k, d, hs, dmg, spProt] of msg.st) {
+          if (id === this.player.id) {
+            this.player.kills = k;
+            this.player.deaths = d;
+            this.player.headshots = hs;
+            this.player.damageDealt = dmg;
+            this.player.spawnProtect = spProt;
+          } else {
+            let ra = this.remoteActors.get(id);
+            if (!ra) {
+              ra = this._createRemoteActor({ id, name, isBot: Boolean(isBot), team });
+              this.remoteActors.set(id, ra);
+            }
+            ra.name = name;
+            ra.isRemoteHuman = !isBot;
+            ra.team = team;
+            ra.kills = k;
+            ra.deaths = d;
+            ra.headshots = hs;
+            ra.damageDealt = dmg;
+            ra.spawnProtect = spProt;
+          }
+        }
       }
     } else if (msg.t === 'fx') {
       if (msg.shooterId !== this.player.id) {
@@ -620,6 +658,7 @@ export class GameSimulation {
     actor.crouching = false;
     actor.height = STAND_HEIGHT;
     actor.spawnProtect = 1.25;
+    actor.spawnSeq = (actor.spawnSeq || 0) + 1;
     actor.reloadTimer = 0;
 
     if (actor.isPlayer) {
@@ -728,11 +767,14 @@ export class GameSimulation {
         this.netSendAccum = 0;
         this.netClient?.sendToHost({
           t: 'state',
-          x: this.player.x,
-          y: this.player.y,
-          z: this.player.z,
-          yaw: this.player.yaw,
-          pitch: this.player.pitch,
+          x: Math.round(this.player.x * 100) / 100,
+          y: Math.round(this.player.y * 100) / 100,
+          z: Math.round(this.player.z * 100) / 100,
+          vx: Math.round(this.player.vx * 10) / 10,
+          vy: Math.round(this.player.vy * 10) / 10,
+          vz: Math.round(this.player.vz * 10) / 10,
+          yaw: Math.round(this.player.yaw * 1000) / 1000,
+          pitch: Math.round(this.player.pitch * 1000) / 1000,
           crouching: this.player.crouching,
           weaponId: this.player.slots[this.player.activeSlot].weaponId,
         });
@@ -778,63 +820,89 @@ export class GameSimulation {
 
     this._checkMatchEnd();
 
-    // Host broadcasts authoritative world state (~25Hz)
+    // Host broadcasts compact world positions (25Hz) & metadata (2Hz or on events)
     if (this.netRole === 'host') {
       this.netSendAccum += dt;
+      this.metaSendAccum += dt;
       if (this.netSendAccum >= 0.04) {
         this.netSendAccum = 0;
         this._hostBroadcastWorld(actors);
+      }
+      if (this.metaDirty || this.metaSendAccum >= 0.45) {
+        this.metaSendAccum = 0;
+        this.metaDirty = false;
+        this._hostBroadcastMeta(actors);
       }
     }
   }
 
   _hostBroadcastWorld(actors) {
     this.netClient?.broadcastFromHost({
-      t: 'world',
-      matchTimeLeft: this.matchTimeLeft,
-      matchEnded: this.matchEnded,
-      winnerText: this.winnerText,
-      killfeed: this.killfeed,
-      pickups: this.pickups.map((p) => ({ active: p.active })),
-      actors: actors.map((a) => ({
-        id: a.id,
-        name: a.name,
-        isBot: !a.isPlayer && !a.isRemoteHuman,
-        team: a.team,
-        x: Math.round(a.x * 100) / 100,
-        y: Math.round(a.y * 100) / 100,
-        z: Math.round(a.z * 100) / 100,
-        yaw: Math.round(a.yaw * 1000) / 1000,
-        pitch: Math.round(a.pitch * 1000) / 1000,
-        crouching: a.crouching,
-        alive: a.alive,
-        hp: Math.ceil(a.hp),
-        shield: Math.ceil(a.shield),
-        respawnTimer: Math.max(0, Math.round(a.respawnTimer * 10) / 10),
-        deathTimer: a.deathTimer || 0,
-        spawnProtect: a.spawnProtect || 0,
-        weaponId: a.isPlayer ? a.slots[a.activeSlot].weaponId : a.weaponId,
-        kills: a.kills,
-        deaths: a.deaths,
-        headshots: a.headshots,
-        damageDealt: a.damageDealt,
-      })),
+      t: 'w',
+      tm: Math.round(this.matchTimeLeft * 10) / 10,
+      a: actors.map((a) => [
+        a.id,
+        Math.round(a.x * 100) / 100,
+        Math.round(a.y * 100) / 100,
+        Math.round(a.z * 100) / 100,
+        Math.round((a.vx || 0) * 10) / 10,
+        Math.round((a.vy || 0) * 10) / 10,
+        Math.round((a.vz || 0) * 10) / 10,
+        Math.round(a.yaw * 1000) / 1000,
+        Math.round(a.pitch * 1000) / 1000,
+        (a.alive ? 1 : 0) | (a.crouching ? 2 : 0),
+        Math.ceil(a.hp),
+        Math.ceil(a.shield),
+        a.isPlayer ? a.slots[a.activeSlot].weaponId : a.weaponId,
+        a.spawnSeq || 0,
+        a.alive ? 0 : Math.max(0, Math.round((a.isPlayer ? a.respawnTimer : a.deathTimer || 0) * 100) / 100),
+      ]),
+    });
+  }
+
+  _hostBroadcastMeta(actors) {
+    this.netClient?.broadcastFromHost({
+      t: 'm',
+      tm: Math.round(this.matchTimeLeft * 10) / 10,
+      end: this.matchEnded,
+      win: this.winnerText,
+      kf: this.killfeed,
+      pk: this.pickups.map((p) => (p.active ? 1 : 0)),
+      st: actors.map((a) => [
+        a.id,
+        a.name,
+        !a.isPlayer && !a.isRemoteHuman ? 1 : 0,
+        a.team,
+        a.kills,
+        a.deaths,
+        a.headshots,
+        a.damageDealt,
+        Math.max(0, Math.round((a.spawnProtect || 0) * 10) / 10),
+      ]),
     });
   }
 
   _interpolateRemoteActors(dt) {
-    const f = 1 - Math.exp(-18 * dt);
+    const f = 1 - Math.exp(-22 * dt);
     for (const ra of this.remoteActors.values()) {
       ra.hitFlash = Math.max(0, ra.hitFlash - dt);
       ra.muzzleTimer = Math.max(0, ra.muzzleTimer - dt);
       ra.recoil = Math.max(0, ra.recoil - dt * 5);
+      ra.spawnProtect = Math.max(0, ra.spawnProtect - dt);
+
+      // Velocity dead-reckoning capped at 100ms between packets
+      if (ra.alive && ra.driftTime < 0.1) {
+        const step = Math.min(dt, 0.1 - ra.driftTime);
+        ra.driftTime += step;
+        ra.targetX += ra.targetVx * step;
+        ra.targetZ += ra.targetVz * step;
+      }
 
       const dx = ra.targetX - ra.x;
       const dy = ra.targetY - ra.y;
       const dz = ra.targetZ - ra.z;
       const dist = Math.hypot(dx, dy, dz);
       if (dist > 6) {
-        // Teleport on respawn
         ra.x = ra.targetX;
         ra.y = ra.targetY;
         ra.z = ra.targetZ;
@@ -845,8 +913,8 @@ export class GameSimulation {
       }
       ra.yaw = wrapAngle(lerpAngle(ra.yaw, ra.targetYaw, f));
       ra.pitch = ra.pitch + (ra.targetPitch - ra.pitch) * f;
-      ra.moveSpeed = Math.hypot(dx, dz) / Math.max(dt, 0.016);
-      if (ra.moveSpeed > 0.4) ra.walkPhase += Math.min(ra.moveSpeed, 9) * dt * 1.45;
+      ra.moveSpeed = Math.hypot(ra.targetVx || 0, ra.targetVz || 0);
+      if (ra.moveSpeed > 0.4) ra.walkPhase += Math.min(ra.moveSpeed, 10) * dt * 1.45;
     }
   }
 
@@ -868,12 +936,14 @@ export class GameSimulation {
             a.hp = Math.min(a.maxHp, a.hp + pk.amount);
             pk.active = false;
             pk.respawnTimer = pk.respawn;
+            this.metaDirty = true;
             if (a.isPlayer) this.sound?.playPickup();
             break;
           } else if (pk.type === 'shield' && a.shield < a.maxShield) {
             a.shield = Math.min(a.maxShield, a.shield + pk.amount);
             pk.active = false;
             pk.respawnTimer = pk.respawn;
+            this.metaDirty = true;
             if (a.isPlayer) this.sound?.playPickup();
             break;
           }
@@ -1374,6 +1444,7 @@ export class GameSimulation {
         life: 6.0,
       });
       if (this.killfeed.length > 5) this.killfeed.pop();
+      this.metaDirty = true;
 
       return { killed: true };
     }
@@ -1442,6 +1513,7 @@ export class GameSimulation {
       const redKills = actors.filter((a) => a.team === 'red').reduce((s, a) => s + a.kills, 0);
       if (blueKills >= TDM_TARGET_KILLS || redKills >= TDM_TARGET_KILLS || this.matchTimeLeft <= 0) {
         this.matchEnded = true;
+        this.metaDirty = true;
         if (blueKills > redKills) this.winnerText = 'BLUE TEAM VICTORY';
         else if (redKills > blueKills) this.winnerText = 'RED TEAM VICTORY';
         else this.winnerText = 'MATCH DRAW';
@@ -1450,6 +1522,7 @@ export class GameSimulation {
       const sorted = [...actors].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
       if (sorted[0].kills >= FFA_TARGET_KILLS || this.matchTimeLeft <= 0) {
         this.matchEnded = true;
+        this.metaDirty = true;
         this.winnerText = sorted[0].isPlayer ? 'VICTORY // #1 PLACE' : `${sorted[0].name.toUpperCase()} WINS`;
       }
     }
@@ -1667,6 +1740,7 @@ export class GameSimulation {
 
       mode: this.config.mode,
       netRole: this.netRole,
+      pingMs: this.netClient?.pingMs ?? null,
       matchTimeLeft: Math.ceil(this.matchTimeLeft),
       blueScore,
       redScore,
