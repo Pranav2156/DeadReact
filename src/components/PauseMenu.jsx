@@ -10,6 +10,7 @@ export default function PauseMenu({
   volume,
   onChangeVolume,
   isClientMp,
+  onOpenLayoutEditor,
 }) {
   return (
     <div className="overlay-backdrop">
@@ -144,7 +145,7 @@ export default function PauseMenu({
                 onChange={(e) => onUpdateConfig({ mobileBtnScale: Number(e.target.value) })}
               />
             </div>
-            <label className="check-row">
+            <label className="check-row" style={{ marginBottom: 8 }}>
               <input
                 type="checkbox"
                 checked={Boolean(config.mobileAutoFire)}
@@ -152,6 +153,9 @@ export default function PauseMenu({
               />
               <span>Auto-Fire on Crosshair Target</span>
             </label>
+            <button type="button" className="ghost-btn" style={{ width: '100%' }} onClick={onOpenLayoutEditor}>
+              CUSTOMIZE TOUCH BUTTON LAYOUT
+            </button>
           </div>
         )}
 

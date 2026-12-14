@@ -58,6 +58,7 @@ export default function MainMenu({
   onLeaveRoom,
   onUpdateRoomConfig,
   onStartMpMatch,
+  onOpenLayoutEditor,
 }) {
   const [tab, setTab] = useState('solo'); // 'solo' | 'mp' | 'settings'
   const [joinCode, setJoinCode] = useState('');
@@ -528,7 +529,7 @@ export default function MainMenu({
                         onChange={(e) => onUpdateConfig({ mobileBtnScale: Number(e.target.value) })}
                       />
                     </div>
-                    <label className="check-row">
+                    <label className="check-row" style={{ marginBottom: 8 }}>
                       <input
                         type="checkbox"
                         checked={Boolean(config.mobileAutoFire)}
@@ -536,6 +537,9 @@ export default function MainMenu({
                       />
                       <span>Auto-Fire on Crosshair Target</span>
                     </label>
+                    <button type="button" className="ghost-btn" style={{ width: '100%' }} onClick={onOpenLayoutEditor}>
+                      CUSTOMIZE TOUCH BUTTON LAYOUT
+                    </button>
                   </>
                 )}
               </div>

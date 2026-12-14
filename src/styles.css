@@ -995,10 +995,32 @@ input {
   touch-action: none;
 }
 
+.mob-pos {
+  position: absolute;
+}
+
+.mob-hold-aim-zone {
+  position: absolute;
+  top: 90px;
+  right: 12px;
+  padding: 4px 8px;
+  border: 1px dashed rgba(255, 255, 255, 0.24);
+  background: rgba(14, 17, 23, 0.42);
+  color: rgba(226, 232, 240, 0.72);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  pointer-events: none;
+}
+
+.mob-hold-aim-zone.active {
+  border-color: #ff5c1a;
+  background: rgba(255, 92, 26, 0.28);
+  color: #ffffff;
+}
+
 .mob-joy-base {
   position: absolute;
-  bottom: 24px;
-  left: 24px;
   width: calc(124px * var(--btn-scale, 1));
   height: calc(124px * var(--btn-scale, 1));
   border-radius: 50%;
@@ -1017,15 +1039,6 @@ input {
   border-radius: 50%;
   background: rgba(255, 92, 26, 0.85);
   border: 2px solid #ffffff;
-  pointer-events: none;
-}
-
-.mob-action-cluster {
-  position: absolute;
-  bottom: 18px;
-  right: 18px;
-  width: calc(210px * var(--btn-scale, 1));
-  height: calc(185px * var(--btn-scale, 1));
   pointer-events: none;
 }
 
@@ -1052,8 +1065,6 @@ input {
 }
 
 .mob-btn-fire {
-  right: 0;
-  bottom: 8px;
   width: calc(82px * var(--btn-scale, 1));
   height: calc(82px * var(--btn-scale, 1));
   background: rgba(255, 92, 26, 0.78);
@@ -1063,38 +1074,107 @@ input {
 }
 
 .mob-btn-ads {
-  right: calc(96px * var(--btn-scale, 1));
-  bottom: calc(64px * var(--btn-scale, 1));
   width: calc(54px * var(--btn-scale, 1));
   height: calc(54px * var(--btn-scale, 1));
 }
 
 .mob-btn-jump {
-  right: calc(4px * var(--btn-scale, 1));
-  bottom: calc(104px * var(--btn-scale, 1));
   width: calc(56px * var(--btn-scale, 1));
   height: calc(56px * var(--btn-scale, 1));
 }
 
 .mob-btn-slide {
-  right: calc(94px * var(--btn-scale, 1));
-  bottom: calc(4px * var(--btn-scale, 1));
   width: calc(52px * var(--btn-scale, 1));
   height: calc(52px * var(--btn-scale, 1));
 }
 
 .mob-btn-reload {
-  right: calc(68px * var(--btn-scale, 1));
-  bottom: calc(124px * var(--btn-scale, 1));
   width: calc(44px * var(--btn-scale, 1));
   height: calc(44px * var(--btn-scale, 1));
 }
 
 .mob-btn-swap {
-  right: calc(154px * var(--btn-scale, 1));
-  bottom: calc(22px * var(--btn-scale, 1));
   width: calc(44px * var(--btn-scale, 1));
   height: calc(44px * var(--btn-scale, 1));
+}
+
+/* Mobile Layout Editor */
+.layout-editor-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  background: rgba(10, 13, 18, 0.82);
+  touch-action: none;
+  user-select: none;
+}
+
+.editor-aim-zone-guide {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 38%;
+  height: 42%;
+  border-left: 2px dashed rgba(255, 92, 26, 0.45);
+  border-bottom: 2px dashed rgba(255, 92, 26, 0.45);
+  background: rgba(255, 92, 26, 0.07);
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 8px 10px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: rgba(255, 160, 120, 0.85);
+  pointer-events: none;
+}
+
+.editor-toolbar {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: #12161e;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-top: 3px solid #ff5c1a;
+  padding: 8px 12px;
+  z-index: 52;
+  max-width: 96vw;
+}
+
+.editor-removed-bar {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.editor-handle {
+  cursor: grab;
+}
+
+.editor-handle.selected {
+  outline: 2px solid #ffffff;
+  box-shadow: 0 0 0 3px rgba(255, 92, 26, 0.8);
+}
+
+.editor-joy-label {
+  position: absolute;
+  bottom: -18px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 9px;
+  font-weight: 800;
+  color: #cbd5e1;
+  white-space: nowrap;
 }
 
 /* Mobile HUD Repositioning so bottom corners stay open for thumbs */

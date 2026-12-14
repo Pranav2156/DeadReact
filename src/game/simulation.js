@@ -20,6 +20,7 @@ import {
 } from './physics.js';
 import { WEAPONS } from './weapons.js';
 import { createBot, updateBotAI } from './bots.js';
+import { loadMobileLayout, saveMobileLayout } from './mobileLayout.js';
 
 export const MATCH_DURATION = 180;
 export const FFA_TARGET_KILLS = 25;
@@ -47,6 +48,7 @@ export class GameSimulation {
       touchSensitivity: 1.25,
       mobileBtnScale: 1.0,
       mobileAutoFire: false,
+      mobileLayout: loadMobileLayout(),
     };
 
     this.map = createMapById(this.config.mapId);
@@ -248,6 +250,9 @@ export class GameSimulation {
     if (mapChanged) {
       this.map = createMapById(this.config.mapId);
       this._initPickups();
+    }
+    if (partial.mobileLayout) {
+      saveMobileLayout(partial.mobileLayout);
     }
     if (partial.playerName && this.player) {
       this.player.name = String(partial.playerName).slice(0, 14) || 'YOU';

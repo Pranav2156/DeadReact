@@ -8,6 +8,7 @@ import MainMenu from './components/MainMenu.jsx';
 import PauseMenu from './components/PauseMenu.jsx';
 import MatchEndOverlay from './components/MatchEndOverlay.jsx';
 import MobileControls from './components/MobileControls.jsx';
+import HudLayoutEditor from './components/HudLayoutEditor.jsx';
 
 export default function App() {
   const soundRef = useRef(null);
@@ -32,6 +33,7 @@ export default function App() {
   const [hud, setHud] = useState(() => simRef.current.getHudSnapshot());
   const [pointerLocked, setPointerLocked] = useState(false);
   const [showScoreboard, setShowScoreboard] = useState(false);
+  const [editingMobileHud, setEditingMobileHud] = useState(false);
   const [webglError, setWebglError] = useState('');
 
   const [roomState, setRoomState] = useState(null);
@@ -302,6 +304,7 @@ export default function App() {
               simRef={simRef}
               hud={hud}
               btnScale={config.mobileBtnScale || 1.0}
+              mobileLayout={config.mobileLayout}
               onPause={handlePause}
               onToggleScoreboard={() => setShowScoreboard((s) => !s)}
               onRequestFullscreen={enterFullscreen}
@@ -325,6 +328,7 @@ export default function App() {
           onLeaveRoom={handleLeaveRoom}
           onUpdateRoomConfig={handleUpdateRoomConfig}
           onStartMpMatch={handleStartMpMatch}
+          onOpenLayoutEditor={() => setEditingMobileHud(true)}
         />
       )}
 
@@ -338,6 +342,7 @@ export default function App() {
           volume={volume}
           onChangeVolume={handleChangeVolume}
           isClientMp={isClientMp}
+          onOpenLayoutEditor={() => setEditingMobileHud(true)}
         />
       )}
 
@@ -347,6 +352,18 @@ export default function App() {
           onPlayAgain={handleRestart}
           onMainMenu={handleMainMenu}
           isClientMp={isClientMp}
+        />
+      )}
+
+      {editingMobileHud && (
+        <HudLayoutEditor
+          initialLayout={config.mobileLayout}
+          btnScale={config.mobileBtnScale || 1.0}
+          onSave={(newLayout) => {
+            handleUpdateConfig({ mobileLayout: newLayout });
+            setEditingMobileHud(false);
+          }}
+          onCancel={() => setEditingMobileHud(false)}
         />
       )}
     </div>

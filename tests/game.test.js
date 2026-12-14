@@ -34,6 +34,7 @@ import { findWaypointPath } from '../src/game/bots.js';
 import { FFA_TARGET_KILLS, GameSimulation } from '../src/game/simulation.js';
 import { attachRoomRelay } from '../server/roomRelay.js';
 import { createAppServer } from '../server/standalone.js';
+import { MOBILE_BUTTON_DEFS, getDefaultMobileLayout, loadMobileLayout } from '../src/game/mobileLayout.js';
 
 function assertMeshWindingValid(geom, label) {
   for (let i = 0; i < geom.indices.length; i += 3) {
@@ -484,4 +485,16 @@ test('Host compact world + meta packets sync client state and dead-reckoning', (
   assert.ok(hostRemote, 'Client should receive host actor via compact world packet');
   assert.equal(hostRemote.kills, 3);
   assert.ok(hostRemote.targetVx > 5.0);
+});
+
+test('Mobile layout defaults cover all touch buttons and initialize in simulation', () => {
+  const layout = loadMobileLayout();
+  for (const def of MOBILE_BUTTON_DEFS) {
+    assert.ok(layout[def.id], `Missing layout entry for ${def.id}`);
+    assert.equal(typeof layout[def.id].x, 'number');
+    assert.equal(typeof layout[def.id].y, 'number');
+    assert.equal(layout[def.id].visible, true);
+  }
+  const sim = new GameSimulation(null);
+  assert.deepEqual(Object.keys(sim.config.mobileLayout), Object.keys(getDefaultMobileLayout()));
 });

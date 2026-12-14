@@ -1,23 +1,41 @@
 import React, { useRef, useState } from 'react';
+import { getDefaultMobileLayout } from '../game/mobileLayout.js';
 
 export default function MobileControls({
   simRef,
   hud,
   btnScale = 1.0,
+  mobileLayout,
   onPause,
   onToggleScoreboard,
   onRequestFullscreen,
 }) {
+  const layout = mobileLayout || getDefaultMobileLayout();
+
   const joyBaseRef = useRef(null);
   const joyTouchId = useRef(null);
   const joyCenter = useRef({ x: 0, y: 0 });
   const lookTouchId = useRef(null);
   const lookLast = useRef({ x: 0, y: 0 });
+  const holdAimTouchId = useRef(null);
+  const holdAimLast = useRef({ x: 0, y: 0 });
   const fireTouchId = useRef(null);
   const fireLast = useRef({ x: 0, y: 0 });
 
   const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
-  const [adsActive, setAdsActive] = useState(false);
+  const [adsToggle, setAdsToggle] = useState(false);
+  const [holdAimActive, setHoldAimActive] = useState(false);
+
+  const adsToggleRef = useRef(false);
+  const holdAimRef = useRef(false);
+
+  const syncAdsState = (toggleVal, holdVal) => {
+    adsToggleRef.current = toggleVal;
+    holdAimRef.current = holdVal;
+    setAdsToggle(toggleVal);
+    setHoldAimActive(holdVal);
+    simRef.current.input.adsHeld = Boolean(toggleVal || holdVal);
+  };
 
   const maxJoyRadius = 46 * btnScale;
 
@@ -79,23 +97,39 @@ export default function MobileControls({
     }
   };
 
-  // Right-side open aim pad
-  const onLookTouchStart = (e) => {
+  // Top-Right Hold-to-Aim zone OR open drag-to-look zone
+  const onScreenLookTouchStart = (e) => {
     e.preventDefault();
     simRef.current.sound?.unlock();
     onRequestFullscreen?.();
-    if (lookTouchId.current !== null) return;
-    const touch = e.changedTouches[0];
-    if (!touch) return;
-    lookTouchId.current = touch.identifier;
-    lookLast.current = { x: touch.clientX, y: touch.clientY };
+    const vw = window.innerWidth || 844;
+    const vh = window.innerHeight || 390;
+
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const touch = e.changedTouches[i];
+      const inTopRight = touch.clientX >= vw * 0.62 && touch.clientY <= vh * 0.42;
+
+      if (inTopRight && holdAimTouchId.current === null) {
+        holdAimTouchId.current = touch.identifier;
+        holdAimLast.current = { x: touch.clientX, y: touch.clientY };
+        syncAdsState(adsToggleRef.current, true);
+      } else if (lookTouchId.current === null) {
+        lookTouchId.current = touch.identifier;
+        lookLast.current = { x: touch.clientX, y: touch.clientY };
+      }
+    }
   };
 
-  const onLookTouchMove = (e) => {
+  const onScreenLookTouchMove = (e) => {
     e.preventDefault();
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
-      if (t.identifier === lookTouchId.current) {
+      if (t.identifier === holdAimTouchId.current) {
+        const dx = t.clientX - holdAimLast.current.x;
+        const dy = t.clientY - holdAimLast.current.y;
+        holdAimLast.current = { x: t.clientX, y: t.clientY };
+        simRef.current.applyTouchLook(dx, dy);
+      } else if (t.identifier === lookTouchId.current) {
         const dx = t.clientX - lookLast.current.x;
         const dy = t.clientY - lookLast.current.y;
         lookLast.current = { x: t.clientX, y: t.clientY };
@@ -104,16 +138,21 @@ export default function MobileControls({
     }
   };
 
-  const onLookTouchEnd = (e) => {
+  const onScreenLookTouchEnd = (e) => {
     e.preventDefault();
     for (let i = 0; i < e.changedTouches.length; i++) {
-      if (e.changedTouches[i].identifier === lookTouchId.current) {
+      const t = e.changedTouches[i];
+      if (t.identifier === holdAimTouchId.current) {
+        holdAimTouchId.current = null;
+        syncAdsState(adsToggleRef.current, false);
+      }
+      if (t.identifier === lookTouchId.current) {
         lookTouchId.current = null;
       }
     }
   };
 
-  // Fire button (also tracks thumb drag to aim while shooting!)
+  // Fire button (also supports dragging while firing!)
   const onFireTouchStart = (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -154,9 +193,7 @@ export default function MobileControls({
     e.preventDefault();
     e.stopPropagation();
     simRef.current.sound?.unlock();
-    const next = !adsActive;
-    setAdsActive(next);
-    simRef.current.input.adsHeld = next;
+    syncAdsState(!adsToggleRef.current, holdAimRef.current);
   };
 
   const handleJumpStart = (e) => {
@@ -190,37 +227,59 @@ export default function MobileControls({
   const handleReload = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    setAdsActive(false);
-    simRef.current.input.adsHeld = false;
+    syncAdsState(false, false);
     simRef.current.triggerReload();
   };
 
   const handleSwap = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    setAdsActive(false);
-    simRef.current.input.adsHeld = false;
+    syncAdsState(false, false);
     simRef.current.switchSlot(simRef.current.player.activeSlot === 0 ? 1 : 0);
   };
 
-  const scaleStyle = { '--btn-scale': btnScale };
+  const posStyle = (id) => {
+    const item = layout[id];
+    if (!item || !item.visible) return null;
+    return {
+      left: `${item.x * 100}%`,
+      top: `${item.y * 100}%`,
+      transform: 'translate(-50%, -50%)',
+    };
+  };
+
+  const joyStyle = posStyle('joy');
+  const fireStyle = posStyle('fire');
+  const adsStyle = posStyle('ads');
+  const jumpStyle = posStyle('jump');
+  const slideStyle = posStyle('slide');
+  const reloadStyle = posStyle('reload');
+  const swapStyle = posStyle('swap');
+  const scoreStyle = posStyle('score');
+  const pauseStyle = posStyle('pause');
 
   return (
-    <div className="mobile-controls" style={scaleStyle}>
-      {/* Open Look Touch Zone on Right Half */}
+    <div className="mobile-controls" style={{ '--btn-scale': btnScale }}>
+      {/* Right Half Open Touch Look + Top-Right Hold-to-Aim Zone */}
       <div
         className="mobile-look-zone"
-        onTouchStart={onLookTouchStart}
-        onTouchMove={onLookTouchMove}
-        onTouchEnd={onLookTouchEnd}
-        onTouchCancel={onLookTouchEnd}
+        onTouchStart={onScreenLookTouchStart}
+        onTouchMove={onScreenLookTouchMove}
+        onTouchEnd={onScreenLookTouchEnd}
+        onTouchCancel={onScreenLookTouchEnd}
       />
 
-      {/* Top Quick Controls (Pause & Scoreboard) */}
-      <div className="mobile-top-actions">
+      {/* Visual Hint Indicator for Top-Right Hold-to-Aim Zone */}
+      <div className={`mob-hold-aim-zone ${holdAimActive ? 'active' : ''}`}>
+        <span>{holdAimActive ? 'AIMING (HOLD)' : 'HOLD TOP-RIGHT TO AIM'}</span>
+      </div>
+
+      {/* Movable & Removable Scoreboard Button */}
+      {scoreStyle && (
         <button
           type="button"
-          className="mob-mini-btn"
+          className="mob-mini-btn mob-pos"
+          style={scoreStyle}
           onTouchStart={(e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -230,9 +289,14 @@ export default function MobileControls({
         >
           SCORE
         </button>
+      )}
+
+      {/* Movable & Removable Pause Button */}
+      {pauseStyle && (
         <button
           type="button"
-          className="mob-mini-btn"
+          className="mob-mini-btn mob-pos"
+          style={pauseStyle}
           onTouchStart={(e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -242,72 +306,96 @@ export default function MobileControls({
         >
           PAUSE
         </button>
-      </div>
+      )}
 
-      {/* Left Virtual Analog Movement Joystick */}
-      <div
-        ref={joyBaseRef}
-        className="mob-joy-base"
-        onTouchStart={onJoyTouchStart}
-        onTouchMove={onJoyTouchMove}
-        onTouchEnd={onJoyTouchEnd}
-        onTouchCancel={onJoyTouchEnd}
-      >
+      {/* Movable & Removable Analog Joystick */}
+      {joyStyle && (
         <div
-          className="mob-joy-knob"
-          style={{
-            transform: `translate(calc(-50% + ${knobOffset.x}px), calc(-50% + ${knobOffset.y}px))`,
-          }}
-        />
-      </div>
+          ref={joyBaseRef}
+          className="mob-joy-base mob-pos"
+          style={joyStyle}
+          onTouchStart={onJoyTouchStart}
+          onTouchMove={onJoyTouchMove}
+          onTouchEnd={onJoyTouchEnd}
+          onTouchCancel={onJoyTouchEnd}
+        >
+          <div
+            className="mob-joy-knob"
+            style={{
+              transform: `translate(calc(-50% + ${knobOffset.x}px), calc(-50% + ${knobOffset.y}px))`,
+            }}
+          />
+        </div>
+      )}
 
-      {/* Right Side Action Cluster */}
-      <div className="mob-action-cluster">
+      {/* Movable & Removable Action Buttons */}
+      {swapStyle && (
         <button
           type="button"
-          className="mob-btn mob-btn-swap"
+          className="mob-btn mob-btn-swap mob-pos"
+          style={swapStyle}
           onTouchStart={handleSwap}
           onClick={handleSwap}
         >
           SWAP
         </button>
+      )}
+
+      {reloadStyle && (
         <button
           type="button"
-          className="mob-btn mob-btn-reload"
+          className="mob-btn mob-btn-reload mob-pos"
+          style={reloadStyle}
           onTouchStart={handleReload}
           onClick={handleReload}
         >
           REL
         </button>
+      )}
+
+      {adsStyle && (
         <button
           type="button"
-          className={`mob-btn mob-btn-ads ${adsActive || hud?.ads > 0.5 ? 'active' : ''}`}
+          className={`mob-btn mob-btn-ads mob-pos ${adsToggle || hud?.ads > 0.5 ? 'active' : ''}`}
+          style={adsStyle}
           onTouchStart={handleToggleAds}
           onClick={handleToggleAds}
         >
           AIM
         </button>
+      )}
+
+      {jumpStyle && (
         <button
           type="button"
-          className="mob-btn mob-btn-jump"
+          className="mob-btn mob-btn-jump mob-pos"
+          style={jumpStyle}
           onTouchStart={handleJumpStart}
           onTouchEnd={handleJumpEnd}
           onTouchCancel={handleJumpEnd}
         >
           JUMP
         </button>
+      )}
+
+      {slideStyle && (
         <button
           type="button"
-          className="mob-btn mob-btn-slide"
+          className="mob-btn mob-btn-slide mob-pos"
+          style={slideStyle}
           onTouchStart={handleSlideStart}
           onTouchEnd={handleSlideEnd}
           onTouchCancel={handleSlideEnd}
         >
           SLIDE
         </button>
+      )}
+
+      {fireStyle && (
         <button
           type="button"
-          className="mob-btn mob-btn-fire"
+          className="mob-btn mob-btn-fire mob-pos"
+          style={fireStyle}
           onTouchStart={onFireTouchStart}
           onTouchMove={onFireTouchMove}
           onTouchEnd={onFireTouchEnd}
@@ -321,7 +409,7 @@ export default function MobileControls({
         >
           FIRE
         </button>
-      </div>
+      )}
     </div>
   );
 }
