@@ -6,6 +6,7 @@ export default function MobileControls({
   btnScale = 1.0,
   onPause,
   onToggleScoreboard,
+  onRequestFullscreen,
 }) {
   const joyBaseRef = useRef(null);
   const joyTouchId = useRef(null);
@@ -47,6 +48,7 @@ export default function MobileControls({
     e.preventDefault();
     e.stopPropagation();
     simRef.current.sound?.unlock();
+    onRequestFullscreen?.();
     if (joyTouchId.current !== null) return;
     const touch = e.changedTouches[0];
     if (!touch) return;
@@ -81,6 +83,7 @@ export default function MobileControls({
   const onLookTouchStart = (e) => {
     e.preventDefault();
     simRef.current.sound?.unlock();
+    onRequestFullscreen?.();
     if (lookTouchId.current !== null) return;
     const touch = e.changedTouches[0];
     if (!touch) return;

@@ -11,6 +11,7 @@ export default function GameCanvas({
   onMatchEnd,
   onPointerLockChange,
   onScoreboardChange,
+  onRequestFullscreen,
   onError,
 }) {
   const localCanvasRef = useRef(null);
@@ -45,6 +46,9 @@ export default function GameCanvas({
     };
     handleResize();
     window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleResize);
+    document.addEventListener('fullscreenchange', handleResize);
+    document.addEventListener('webkitfullscreenchange', handleResize);
 
     const clearInputs = () => {
       const inp = simRef.current.input;
@@ -162,6 +166,7 @@ export default function GameCanvas({
       if (phaseRef.current !== 'playing') return;
       const sim = simRef.current;
       sim.sound?.unlock();
+      onRequestFullscreen?.();
 
       if (!mobileRef.current && document.pointerLockElement !== canvas) {
         try {
@@ -274,6 +279,9 @@ export default function GameCanvas({
     return () => {
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
+      document.removeEventListener('fullscreenchange', handleResize);
+      document.removeEventListener('webkitfullscreenchange', handleResize);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('mouseup', onMouseUp);
@@ -285,7 +293,7 @@ export default function GameCanvas({
       document.removeEventListener('pointerlockchange', handlePointerLockChange);
       renderer.dispose();
     };
-  }, [simRef, canvasRefExternal, onHudUpdate, onPause, onMatchEnd, onPointerLockChange, onScoreboardChange, onError]);
+  }, [simRef, canvasRefExternal, onHudUpdate, onPause, onMatchEnd, onPointerLockChange, onScoreboardChange, onRequestFullscreen, onError]);
 
   return <canvas ref={localCanvasRef} className="game-canvas" />;
 }

@@ -14,6 +14,7 @@ export default function App() {
   const simRef = useRef(null);
   const netRef = useRef(null);
   const canvasRef = useRef(null);
+  const rootRef = useRef(null);
 
   if (!soundRef.current) {
     soundRef.current = new SoundEngine();
@@ -36,6 +37,43 @@ export default function App() {
   const [roomState, setRoomState] = useState(null);
   const [netMode, setNetMode] = useState('ws');
   const [netError, setNetError] = useState('');
+
+  const enterFullscreen = useCallback(() => {
+    const el = rootRef.current || document.documentElement;
+    if (!el) return;
+    const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    if (!isFs) {
+      try {
+        const req = el.requestFullscreen || el.webkitRequestFullscreen;
+        if (req) {
+          const res = req.call(el, { navigationUI: 'hide' });
+          if (res && typeof res.catch === 'function') res.catch(() => {});
+        }
+      } catch {
+        // Ignore if browser/OS blocks fullscreen (e.g. iPhone Safari or sandbox)
+      }
+    }
+    if (simRef.current.config.mobileControls) {
+      try {
+        const lockRes = window.screen?.orientation?.lock?.('landscape');
+        if (lockRes && typeof lockRes.catch === 'function') lockRes.catch(() => {});
+      } catch {}
+    }
+  }, []);
+
+  const exitFullscreen = useCallback(() => {
+    const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    if (isFs) {
+      try {
+        const exit = document.exitFullscreen || document.webkitExitFullscreen;
+        const res = exit?.call(document);
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      } catch {}
+    }
+    try {
+      window.screen?.orientation?.unlock?.();
+    } catch {}
+  }, []);
 
   const requestLock = useCallback(() => {
     if (simRef.current.config.mobileControls) return;
@@ -119,12 +157,13 @@ export default function App() {
 
   const handleDeploySolo = useCallback(() => {
     soundRef.current.unlock();
+    enterFullscreen();
     simRef.current.setMultiplayerSession('solo', null, null);
     simRef.current.resetMatch(simRef.current.config);
     setHud(simRef.current.getHudSnapshot());
     setPhase('playing');
     requestLock();
-  }, [requestLock]);
+  }, [enterFullscreen, requestLock]);
 
   const handleHostRoom = useCallback(async () => {
     setNetError('');
@@ -174,17 +213,20 @@ export default function App() {
   }, []);
 
   const handleStartMpMatch = useCallback(() => {
+    enterFullscreen();
     netRef.current.startMatch();
-  }, []);
+  }, [enterFullscreen]);
 
   const handleResume = useCallback(() => {
     soundRef.current.unlock();
+    enterFullscreen();
     setPhase('playing');
     requestLock();
-  }, [requestLock]);
+  }, [enterFullscreen, requestLock]);
 
   const handleRestart = useCallback(() => {
     soundRef.current.unlock();
+    enterFullscreen();
     if (simRef.current.netRole === 'host' && roomState) {
       netRef.current.startMatch();
     } else {
@@ -193,12 +235,13 @@ export default function App() {
       setPhase('playing');
       requestLock();
     }
-  }, [requestLock, roomState]);
+  }, [enterFullscreen, requestLock, roomState]);
 
   const handleMainMenu = useCallback(() => {
     if (document.pointerLockElement) {
       document.exitPointerLock?.();
     }
+    exitFullscreen();
     if (simRef.current.netRole !== 'solo') {
       netRef.current.leaveRoom();
       simRef.current.setMultiplayerSession('solo', null, null);
@@ -206,7 +249,7 @@ export default function App() {
     }
     setShowScoreboard(false);
     setPhase('menu');
-  }, []);
+  }, [exitFullscreen]);
 
   const handlePause = useCallback(() => {
     setShowScoreboard(false);
@@ -221,7 +264,7 @@ export default function App() {
   const isClientMp = Boolean(roomState && !roomState.isHost);
 
   return (
-    <div className="game-root">
+    <div ref={rootRef} className="game-root">
       <GameCanvas
         simRef={simRef}
         phase={phase}
@@ -232,6 +275,7 @@ export default function App() {
         onMatchEnd={handleMatchEnd}
         onPointerLockChange={setPointerLocked}
         onScoreboardChange={setShowScoreboard}
+        onRequestFullscreen={enterFullscreen}
         onError={setWebglError}
       />
 
@@ -260,6 +304,7 @@ export default function App() {
               btnScale={config.mobileBtnScale || 1.0}
               onPause={handlePause}
               onToggleScoreboard={() => setShowScoreboard((s) => !s)}
+              onRequestFullscreen={enterFullscreen}
             />
           )}
         </>
