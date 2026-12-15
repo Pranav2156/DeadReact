@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { getDefaultMobileLayout } from '../game/mobileLayout.js';
 
 export default function MobileControls({
@@ -21,6 +21,7 @@ export default function MobileControls({
   const holdAimLast = useRef({ x: 0, y: 0 });
   const fireTouchId = useRef(null);
   const fireLast = useRef({ x: 0, y: 0 });
+  const lastTouchActionMs = useRef(0);
 
   const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
   const [adsToggle, setAdsToggle] = useState(false);
@@ -28,6 +29,19 @@ export default function MobileControls({
 
   const adsToggleRef = useRef(false);
   const holdAimRef = useRef(false);
+
+  useEffect(() => {
+    const sim = simRef.current;
+    return () => {
+      if (!sim?.input) return;
+      sim.input.analogRight = 0;
+      sim.input.analogForward = 0;
+      sim.input.fireHeld = false;
+      sim.input.adsHeld = false;
+      sim.input.jumpHeld = false;
+      sim.input.crouchHeld = false;
+    };
+  }, [simRef]);
 
   const syncAdsState = (toggleVal, holdVal) => {
     adsToggleRef.current = toggleVal;
@@ -37,11 +51,12 @@ export default function MobileControls({
     simRef.current.input.adsHeld = Boolean(toggleVal || holdVal);
   };
 
+  const joyScale = typeof layout.joy?.scale === 'number' ? layout.joy.scale : 1.0;
   const maxJoyRadius = 46 * btnScale;
 
   const updateJoystick = (clientX, clientY) => {
-    const dx = clientX - joyCenter.current.x;
-    const dy = clientY - joyCenter.current.y;
+    const dx = (clientX - joyCenter.current.x) / joyScale;
+    const dy = (clientY - joyCenter.current.y) / joyScale;
     const dist = Math.hypot(dx, dy);
     const clamped = Math.min(dist, maxJoyRadius);
     const angle = Math.atan2(dy, dx);
@@ -51,8 +66,8 @@ export default function MobileControls({
 
     const normX = kx / maxJoyRadius;
     const normY = ky / maxJoyRadius;
-    simRef.current.input.analogRight = Math.abs(normX) < 0.08 ? 0 : normX;
-    simRef.current.input.analogForward = Math.abs(normY) < 0.08 ? 0 : -normY;
+    simRef.current.input.analogRight = Math.abs(normX) < 0.045 ? 0 : normX;
+    simRef.current.input.analogForward = Math.abs(normY) < 0.045 ? 0 : -normY;
   };
 
   const resetJoystick = () => {
@@ -63,7 +78,7 @@ export default function MobileControls({
   };
 
   const onJoyTouchStart = (e) => {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     e.stopPropagation();
     simRef.current.sound?.unlock();
     onRequestFullscreen?.();
@@ -77,7 +92,7 @@ export default function MobileControls({
   };
 
   const onJoyTouchMove = (e) => {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     e.stopPropagation();
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
@@ -88,7 +103,7 @@ export default function MobileControls({
   };
 
   const onJoyTouchEnd = (e) => {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     e.stopPropagation();
     for (let i = 0; i < e.changedTouches.length; i++) {
       if (e.changedTouches[i].identifier === joyTouchId.current) {
@@ -99,7 +114,7 @@ export default function MobileControls({
 
   // Top-Right Hold-to-Aim zone OR open drag-to-look zone
   const onScreenLookTouchStart = (e) => {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     simRef.current.sound?.unlock();
     onRequestFullscreen?.();
     const vw = window.innerWidth || 844;
@@ -121,7 +136,7 @@ export default function MobileControls({
   };
 
   const onScreenLookTouchMove = (e) => {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
       if (t.identifier === holdAimTouchId.current) {
@@ -139,7 +154,7 @@ export default function MobileControls({
   };
 
   const onScreenLookTouchEnd = (e) => {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
       if (t.identifier === holdAimTouchId.current) {
@@ -154,7 +169,7 @@ export default function MobileControls({
 
   // Fire button (also supports dragging while firing!)
   const onFireTouchStart = (e) => {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     e.stopPropagation();
     simRef.current.sound?.unlock();
     const touch = e.changedTouches[0];
@@ -165,7 +180,7 @@ export default function MobileControls({
   };
 
   const onFireTouchMove = (e) => {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     e.stopPropagation();
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
@@ -179,7 +194,7 @@ export default function MobileControls({
   };
 
   const onFireTouchEnd = (e) => {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     e.stopPropagation();
     for (let i = 0; i < e.changedTouches.length; i++) {
       if (e.changedTouches[i].identifier === fireTouchId.current) {
@@ -189,15 +204,27 @@ export default function MobileControls({
     }
   };
 
-  const handleToggleAds = (e) => {
-    e.preventDefault();
+  const guardTap = (e, cb) => {
+    const now = performance.now();
+    if (e.type === 'touchstart') {
+      lastTouchActionMs.current = now;
+    } else if (now - lastTouchActionMs.current < 380) {
+      return;
+    }
+    if (e.cancelable) e.preventDefault();
     e.stopPropagation();
-    simRef.current.sound?.unlock();
-    syncAdsState(!adsToggleRef.current, holdAimRef.current);
+    cb();
+  };
+
+  const handleToggleAds = (e) => {
+    guardTap(e, () => {
+      simRef.current.sound?.unlock();
+      syncAdsState(!adsToggleRef.current, holdAimRef.current);
+    });
   };
 
   const handleJumpStart = (e) => {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     e.stopPropagation();
     simRef.current.sound?.unlock();
     simRef.current.input.jumpBuffer = 0.14;
@@ -205,13 +232,13 @@ export default function MobileControls({
   };
 
   const handleJumpEnd = (e) => {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     e.stopPropagation();
     simRef.current.input.jumpHeld = false;
   };
 
   const handleSlideStart = (e) => {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     e.stopPropagation();
     simRef.current.sound?.unlock();
     simRef.current.input.slideRequested = true;
@@ -219,32 +246,35 @@ export default function MobileControls({
   };
 
   const handleSlideEnd = (e) => {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     e.stopPropagation();
     simRef.current.input.crouchHeld = false;
   };
 
   const handleReload = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    syncAdsState(false, false);
-    simRef.current.triggerReload();
+    guardTap(e, () => {
+      syncAdsState(false, false);
+      simRef.current.triggerReload();
+    });
   };
 
   const handleSwap = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    syncAdsState(false, false);
-    simRef.current.switchSlot(simRef.current.player.activeSlot === 0 ? 1 : 0);
+    guardTap(e, () => {
+      syncAdsState(false, false);
+      simRef.current.switchSlot(simRef.current.player.activeSlot === 0 ? 1 : 0);
+    });
   };
 
   const posStyle = (id) => {
     const item = layout[id];
     if (!item || !item.visible) return null;
+    const itemScale = typeof item.scale === 'number' ? item.scale : 1.0;
+    const itemAlpha = typeof item.alpha === 'number' ? item.alpha : 0.9;
     return {
       left: `${item.x * 100}%`,
       top: `${item.y * 100}%`,
-      transform: 'translate(-50%, -50%)',
+      transform: `translate(-50%, -50%) scale(${itemScale})`,
+      opacity: itemAlpha,
     };
   };
 
@@ -280,12 +310,8 @@ export default function MobileControls({
           type="button"
           className="mob-mini-btn mob-pos"
           style={scoreStyle}
-          onTouchStart={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            onToggleScoreboard?.();
-          }}
-          onClick={() => onToggleScoreboard?.()}
+          onTouchStart={(e) => guardTap(e, () => onToggleScoreboard?.())}
+          onClick={(e) => guardTap(e, () => onToggleScoreboard?.())}
         >
           SCORE
         </button>
@@ -297,12 +323,8 @@ export default function MobileControls({
           type="button"
           className="mob-mini-btn mob-pos"
           style={pauseStyle}
-          onTouchStart={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            onPause?.();
-          }}
-          onClick={() => onPause?.()}
+          onTouchStart={(e) => guardTap(e, () => onPause?.())}
+          onClick={(e) => guardTap(e, () => onPause?.())}
         >
           PAUSE
         </button>

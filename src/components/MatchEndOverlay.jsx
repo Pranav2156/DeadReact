@@ -25,14 +25,7 @@ export default function MatchEndOverlay({ hud, onPlayAgain, onMainMenu, isClient
           )}
         </div>
 
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(5, 1fr)',
-            gap: 8,
-            marginBottom: 16,
-          }}
-        >
+        <div className="match-end-stats">
           {[
             ['KILLS', stats.kills],
             ['DEATHS', stats.deaths],

@@ -34,7 +34,14 @@ import { findWaypointPath } from '../src/game/bots.js';
 import { FFA_TARGET_KILLS, GameSimulation } from '../src/game/simulation.js';
 import { attachRoomRelay } from '../server/roomRelay.js';
 import { createAppServer } from '../server/standalone.js';
-import { MOBILE_BUTTON_DEFS, getDefaultMobileLayout, loadMobileLayout } from '../src/game/mobileLayout.js';
+import {
+  MOBILE_BUTTON_DEFS,
+  getDefaultMobileLayout,
+  loadMobileLayout,
+  loadUserSettings,
+  saveMobileLayout,
+  saveUserSettings,
+} from '../src/game/mobileLayout.js';
 
 function assertMeshWindingValid(geom, label) {
   for (let i = 0; i < geom.indices.length; i += 3) {
@@ -493,8 +500,76 @@ test('Mobile layout defaults cover all touch buttons and initialize in simulatio
     assert.ok(layout[def.id], `Missing layout entry for ${def.id}`);
     assert.equal(typeof layout[def.id].x, 'number');
     assert.equal(typeof layout[def.id].y, 'number');
+    assert.equal(typeof layout[def.id].scale, 'number');
+    assert.equal(typeof layout[def.id].alpha, 'number');
     assert.equal(layout[def.id].visible, true);
   }
   const sim = new GameSimulation(null);
   assert.deepEqual(Object.keys(sim.config.mobileLayout), Object.keys(getDefaultMobileLayout()));
+});
+
+test('User settings and per-button scale/opacity persist cleanly to storage', () => {
+  const store = new Map();
+  const mockStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+
+  saveUserSettings(
+    {
+      mobileControls: true,
+      touchSensitivity: 2.15,
+      mobileBtnScale: 1.35,
+      mobileAutoFire: true,
+      fov: 96,
+      volume: 0.45,
+      playerName: 'Ranger',
+    },
+    mockStorage
+  );
+  const loaded = loadUserSettings(mockStorage);
+  assert.equal(loaded.mobileControls, true);
+  assert.equal(loaded.touchSensitivity, 2.15);
+  assert.equal(loaded.mobileBtnScale, 1.35);
+  assert.equal(loaded.mobileAutoFire, true);
+  assert.equal(loaded.fov, 96);
+  assert.equal(loaded.volume, 0.45);
+  assert.equal(loaded.playerName, 'Ranger');
+
+  const customLayout = getDefaultMobileLayout();
+  customLayout.fire = { x: 0.85, y: 0.72, visible: true, scale: 1.5, alpha: 0.7 };
+  customLayout.jump = { x: 0.9, y: 0.5, visible: false, scale: 99, alpha: 0.01 };
+  saveMobileLayout(customLayout, mockStorage);
+
+  const loadedLayout = loadMobileLayout(mockStorage);
+  assert.equal(loadedLayout.fire.scale, 1.5);
+  assert.equal(loadedLayout.fire.alpha, 0.7);
+  assert.equal(loadedLayout.jump.visible, false);
+  assert.equal(loadedLayout.jump.scale, 1.75);
+  assert.equal(loadedLayout.jump.alpha, 0.35);
+});
+
+test('Viewmodel equip raise, look sway, strafe roll, and ejected brass shell casings animate properly', () => {
+  const sim = new GameSimulation(null);
+  sim.switchSlot(1);
+  let rs = sim.getRenderState('playing');
+  assert.ok(rs.viewmodel.equipProgress < 0.25, 'Weapon switch should trigger equip raise transition');
+
+  for (let i = 0; i < 12; i++) sim.step(0.03, true);
+  rs = sim.getRenderState('playing');
+  assert.equal(rs.viewmodel.equipProgress, 1);
+
+  sim.applyMouseDelta(60, -40);
+  rs = sim.getRenderState('playing');
+  assert.ok(Math.abs(rs.viewmodel.swayX) > 0.0005 && Math.abs(rs.viewmodel.swayY) > 0.0005);
+
+  sim.input.right = true;
+  for (let i = 0; i < 6; i++) sim.step(0.025, true);
+  rs = sim.getRenderState('playing');
+  assert.ok(Math.abs(rs.cameraRoll) > 0.001, 'Strafing should induce camera roll');
+  sim.input.right = false;
+
+  sim.input.fireHeld = true;
+  sim.step(0.02, true);
+  assert.ok(sim.particles.some((pt) => pt.isShell && pt.spec > 0.8), 'Firing should eject brass shell casing');
 });

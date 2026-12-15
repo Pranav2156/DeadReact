@@ -129,6 +129,21 @@ export function mat4Perspective(out, fovyRad, aspect, near, far) {
   return out;
 }
 
+export function mat4Ortho(out, left, right, bottom, top, near, far) {
+  out.fill(0);
+  const lr = 1 / (left - right);
+  const bt = 1 / (bottom - top);
+  const nf = 1 / (near - far);
+  out[0] = -2 * lr;
+  out[5] = -2 * bt;
+  out[10] = 2 * nf;
+  out[12] = (left + right) * lr;
+  out[13] = (top + bottom) * bt;
+  out[14] = (far + near) * nf;
+  out[15] = 1;
+  return out;
+}
+
 export function mat4LookAt(out, eye, target, up) {
   let zx = eye[0] - target[0];
   let zy = eye[1] - target[1];

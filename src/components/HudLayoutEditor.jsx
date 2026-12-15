@@ -1,17 +1,25 @@
 import React, { useRef, useState } from 'react';
 import { MOBILE_BUTTON_DEFS, getDefaultMobileLayout } from '../game/mobileLayout.js';
 
-export default function HudLayoutEditor({ initialLayout, btnScale = 1.0, onSave, onCancel }) {
+export default function HudLayoutEditor({
+  initialLayout,
+  btnScale = 1.0,
+  touchSensitivity = 1.25,
+  onSave,
+  onCancel,
+}) {
   const [draft, setDraft] = useState(() => {
     const base = getDefaultMobileLayout();
     const copy = {};
     for (const def of MOBILE_BUTTON_DEFS) {
-      copy[def.id] = { ...(initialLayout?.[def.id] || base[def.id]) };
+      copy[def.id] = { ...base[def.id], ...(initialLayout?.[def.id] || {}) };
     }
     return copy;
   });
 
   const [selectedId, setSelectedId] = useState('fire');
+  const [touchSens, setTouchSens] = useState(touchSensitivity);
+  const [dockBottom, setDockBottom] = useState(false);
   const dragRef = useRef(null);
 
   const clampPct = (v, min, max) => (v < min ? min : v > max ? max : v);
@@ -50,6 +58,13 @@ export default function HudLayoutEditor({ initialLayout, btnScale = 1.0, onSave,
     }
   };
 
+  const updateSelectedProp = (id, key, value) => {
+    setDraft((prev) => ({
+      ...prev,
+      [id]: { ...prev[id], [key]: value },
+    }));
+  };
+
   const toggleVisible = (id) => {
     setDraft((prev) => ({
       ...prev,
@@ -64,6 +79,8 @@ export default function HudLayoutEditor({ initialLayout, btnScale = 1.0, onSave,
   const hiddenDefs = MOBILE_BUTTON_DEFS.filter((def) => !draft[def.id].visible);
   const selectedDef = MOBILE_BUTTON_DEFS.find((d) => d.id === selectedId);
   const selectedItem = draft[selectedId];
+  const selScale = selectedItem?.scale ?? 1.0;
+  const selAlpha = selectedItem?.alpha ?? 0.9;
 
   return (
     <div
@@ -75,43 +92,92 @@ export default function HudLayoutEditor({ initialLayout, btnScale = 1.0, onSave,
     >
       {/* Top-Right Hold-to-Aim zone guide */}
       <div className="editor-aim-zone-guide">
-        TOP-RIGHT HOLD TO AIM ZONE (FIXED)
+        TOP-RIGHT: HOLD TO AIM
       </div>
 
       {/* Floating Toolbar */}
-      <div className="editor-toolbar" onPointerDown={(e) => e.stopPropagation()}>
-        <div style={{ fontSize: 12, fontWeight: 900, letterSpacing: '0.06em', color: '#ffffff' }}>
-          DRAG BUTTONS TO MOVE
+      <div
+        className={`editor-toolbar ${dockBottom ? 'at-bottom' : ''}`}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: '0.06em', color: '#ffffff' }}>
+          DRAG OR RESIZE
         </div>
 
         {selectedDef && selectedItem && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div className="editor-selected-controls">
             <span style={{ fontSize: 11, color: '#ff8552', fontWeight: 800 }}>
               [{selectedDef.label}]
             </span>
+
+            <label className="editor-slider-group">
+              <span>SIZE {Math.round(selScale * 100)}%</span>
+              <input
+                type="range"
+                min="0.65"
+                max="1.65"
+                step="0.05"
+                value={selScale}
+                onChange={(e) => updateSelectedProp(selectedId, 'scale', parseFloat(e.target.value))}
+              />
+            </label>
+
+            <label className="editor-slider-group">
+              <span>OPACITY {Math.round(selAlpha * 100)}%</span>
+              <input
+                type="range"
+                min="0.35"
+                max="1.0"
+                step="0.05"
+                value={selAlpha}
+                onChange={(e) => updateSelectedProp(selectedId, 'alpha', parseFloat(e.target.value))}
+              />
+            </label>
+
             <button
               type="button"
               className="ghost-btn"
-              style={{ padding: '4px 10px', fontSize: 11 }}
+              style={{ padding: '4px 8px', fontSize: 10 }}
               onClick={() => toggleVisible(selectedId)}
             >
-              {selectedItem.visible ? 'REMOVE BUTTON' : 'RESTORE BUTTON'}
+              {selectedItem.visible ? 'REMOVE' : 'RESTORE'}
             </button>
           </div>
         )}
 
+        <label className="editor-slider-group">
+          <span>AIM SENS {touchSens.toFixed(2)}x</span>
+          <input
+            type="range"
+            min="0.4"
+            max="3.0"
+            step="0.05"
+            value={touchSens}
+            onChange={(e) => setTouchSens(parseFloat(e.target.value))}
+          />
+        </label>
+
         <div style={{ display: 'flex', gap: 6 }}>
-          <button type="button" className="ghost-btn" style={{ padding: '5px 10px', fontSize: 11 }} onClick={handleReset}>
+          <button
+            type="button"
+            className="ghost-btn"
+            style={{ padding: '5px 8px', fontSize: 10 }}
+            onClick={() => setDockBottom((b) => !b)}
+            title="Move editor bar to bottom or top"
+          >
+            {dockBottom ? 'BAR TOP' : 'BAR BOT'}
+          </button>
+          <button type="button" className="ghost-btn" style={{ padding: '5px 9px', fontSize: 11 }} onClick={handleReset}>
             RESET
           </button>
-          <button type="button" className="ghost-btn" style={{ padding: '5px 10px', fontSize: 11 }} onClick={onCancel}>
+          <button type="button" className="ghost-btn" style={{ padding: '5px 9px', fontSize: 11 }} onClick={onCancel}>
             CANCEL
           </button>
           <button
             type="button"
             className="action-btn"
-            style={{ width: 'auto', padding: '5px 14px', fontSize: 11 }}
-            onClick={() => onSave(draft)}
+            style={{ width: 'auto', padding: '5px 12px', fontSize: 11 }}
+            onClick={() => onSave(draft, { touchSensitivity: touchSens })}
           >
             SAVE LAYOUT
           </button>
@@ -160,7 +226,8 @@ export default function HudLayoutEditor({ initialLayout, btnScale = 1.0, onSave,
             style={{
               left: `${item.x * 100}%`,
               top: `${item.y * 100}%`,
-              transform: 'translate(-50%, -50%)',
+              transform: `translate(-50%, -50%) scale(${item.scale ?? 1})`,
+              opacity: item.alpha ?? 0.9,
             }}
             onPointerDown={(e) => handlePointerDown(def.id, e)}
           >

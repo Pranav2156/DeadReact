@@ -20,7 +20,7 @@ import {
 } from './physics.js';
 import { WEAPONS } from './weapons.js';
 import { createBot, updateBotAI } from './bots.js';
-import { loadMobileLayout, saveMobileLayout } from './mobileLayout.js';
+import { loadMobileLayout, loadUserSettings, saveMobileLayout, saveUserSettings } from './mobileLayout.js';
 
 export const MATCH_DURATION = 180;
 export const FFA_TARGET_KILLS = 25;
@@ -33,6 +33,8 @@ export class GameSimulation {
     const isLikelyTouch =
       typeof window !== 'undefined' &&
       Boolean(window.matchMedia?.('(pointer: coarse)').matches && !window.matchMedia?.('(hover: hover)').matches);
+
+    const savedSettings = loadUserSettings();
 
     this.config = {
       mapId: 'bastion',
@@ -48,6 +50,7 @@ export class GameSimulation {
       touchSensitivity: 1.25,
       mobileBtnScale: 1.0,
       mobileAutoFire: false,
+      ...savedSettings,
       mobileLayout: loadMobileLayout(),
     };
 
@@ -155,6 +158,12 @@ export class GameSimulation {
       bobPhase: 0,
       stepDist: 0,
       cameraShake: 0,
+      cameraRoll: 0,
+      equipTimer: 0.28,
+      equipDuration: 0.28,
+      swayX: 0,
+      swayY: 0,
+      landDip: 0,
 
       kills: 0,
       deaths: 0,
@@ -254,6 +263,7 @@ export class GameSimulation {
     if (partial.mobileLayout) {
       saveMobileLayout(partial.mobileLayout);
     }
+    saveUserSettings(partial);
     if (partial.playerName && this.player) {
       this.player.name = String(partial.playerName).slice(0, 14) || 'YOU';
     }
@@ -673,6 +683,12 @@ export class GameSimulation {
       actor.slots[1].ammo = WEAPONS.pistol.magSize;
       actor.recoilPitchOffset = 0;
       actor.recoilYawOffset = 0;
+      actor.cameraRoll = 0;
+      actor.equipDuration = 0.28;
+      actor.equipTimer = 0.28;
+      actor.swayX = 0;
+      actor.swayY = 0;
+      actor.landDip = 0;
       actor.streak = 0;
     } else if (!actor.isRemoteHuman) {
       actor.ammo = WEAPONS[actor.weaponId].magSize;
@@ -688,6 +704,8 @@ export class GameSimulation {
     const sens = 0.0021 * this.config.sensitivity * adsScale;
     this.player.yaw = wrapAngle(this.player.yaw + dx * sens);
     this.player.pitch = clamp(this.player.pitch - dy * sens, -1.48, 1.48);
+    this.player.swayX = clamp((this.player.swayX || 0) - dx * sens * 0.035, -0.028, 0.028);
+    this.player.swayY = clamp((this.player.swayY || 0) + dy * sens * 0.035, -0.025, 0.025);
   }
 
   applyTouchLook(dx, dy) {
@@ -696,6 +714,8 @@ export class GameSimulation {
     const sens = 0.0036 * this.config.touchSensitivity * adsScale;
     this.player.yaw = wrapAngle(this.player.yaw + dx * sens);
     this.player.pitch = clamp(this.player.pitch - dy * sens, -1.48, 1.48);
+    this.player.swayX = clamp((this.player.swayX || 0) - dx * sens * 0.035, -0.028, 0.028);
+    this.player.swayY = clamp((this.player.swayY || 0) + dy * sens * 0.035, -0.025, 0.025);
   }
 
   switchSlot(slotIdx) {
@@ -706,6 +726,8 @@ export class GameSimulation {
     this.player.reloadTimer = 0;
     this.player.fireCooldown = 0.2;
     this.player.ads = 0;
+    this.player.equipDuration = 0.26;
+    this.player.equipTimer = 0.26;
     this.sound?.playReload();
   }
 
@@ -980,10 +1002,14 @@ export class GameSimulation {
     p.spawnProtect = Math.max(0, p.spawnProtect - dt);
     p.fireCooldown = Math.max(0, p.fireCooldown - dt);
     p.muzzleTimer = Math.max(0, p.muzzleTimer - dt);
+    p.equipTimer = Math.max(0, (p.equipTimer || 0) - dt);
     p.cameraShake = Math.max(0, p.cameraShake - dt * 4.5);
     p.recoilKick = damp(p.recoilKick, 0, 16, dt);
     p.recoilPitchOffset = damp(p.recoilPitchOffset, 0, 11, dt);
     p.recoilYawOffset = damp(p.recoilYawOffset, 0, 11, dt);
+    p.swayX = damp(p.swayX || 0, 0, 12, dt);
+    p.swayY = damp(p.swayY || 0, 0, 12, dt);
+    p.landDip = damp(p.landDip || 0, 0, 14, dt);
 
     const slot = p.slots[p.activeSlot];
     const weapon = WEAPONS[slot.weaponId];
@@ -1079,9 +1105,16 @@ export class GameSimulation {
     if (jumpPadTriggered) {
       p.slideTimer = 0;
       this.sound?.playJump(true);
-    } else if (wasAirborne && p.onGround && fallSpeed > 5.5) {
-      this.sound?.playLand(fallSpeed);
+    } else if (wasAirborne && p.onGround && fallSpeed > 3.2) {
+      p.landDip = Math.min(0.08, fallSpeed * 0.0085);
+      if (fallSpeed > 5.5) this.sound?.playLand(fallSpeed);
     }
+
+    const viewRight = getRightVector(p.yaw);
+    const strafeVel = p.vx * viewRight[0] + p.vz * viewRight[2];
+    const slideBank = p.slideTimer > 0 ? 0.045 : 0;
+    const targetRoll = clamp(-strafeVel * 0.0032 - slideBank, -0.065, 0.065);
+    p.cameraRoll = damp(p.cameraRoll || 0, targetRoll, 11, dt);
 
     // Client local pickup check -> notifies host
     if (this.netRole === 'client') {
@@ -1180,6 +1213,7 @@ export class GameSimulation {
       this.sound?.playGunshot(weapon.id, 0);
       this.muzzleFlash.pos = [origin[0] + fwd[0] * 0.7, origin[1] + fwd[1] * 0.7, origin[2] + fwd[2] * 0.7];
       this.muzzleFlash.intensity = weapon.id === 'sniper' || weapon.id === 'shotgun' ? 2.4 : 1.6;
+      this._spawnShellCasing(origin, fwd, right, up, shooter.ads);
     } else {
       const distToPlayer = Math.hypot(shooter.x - this.player.x, shooter.y - this.player.y, shooter.z - this.player.z);
       this.sound?.playGunshot(weapon.id, distToPlayer);
@@ -1457,6 +1491,31 @@ export class GameSimulation {
     return { killed: false };
   }
 
+  _spawnShellCasing(origin, fwd, right, up, ads = 0) {
+    if (this.particles.length > 140) return;
+    const rxOff = 0.22 * (1 - ads * 0.7);
+    this.particles.push({
+      x: origin[0] + fwd[0] * 0.34 + right[0] * rxOff - up[0] * 0.12,
+      y: origin[1] + fwd[1] * 0.34 + right[1] * rxOff - up[1] * 0.12,
+      z: origin[2] + fwd[2] * 0.34 + right[2] * rxOff - up[2] * 0.12,
+      vx: right[0] * (2.1 + Math.random() * 1.1) + fwd[0] * 0.4,
+      vy: 2.2 + Math.random() * 1.0,
+      vz: right[2] * (2.1 + Math.random() * 1.1) + fwd[2] * 0.4,
+      rx: Math.random() * 3,
+      ry: Math.random() * 3,
+      size: 0.03,
+      sx: 0.016,
+      sy: 0.016,
+      sz: 0.048,
+      spec: 0.9,
+      color: [0.92, 0.74, 0.28],
+      emissive: false,
+      isShell: true,
+      life: 0.65,
+      maxLife: 0.65,
+    });
+  }
+
   _spawnImpactParticles(pos, normal, isHitEntity) {
     const count = isHitEntity ? 7 : 5;
     for (let i = 0; i < count; i++) {
@@ -1491,8 +1550,14 @@ export class GameSimulation {
       pt.x += pt.vx * dt;
       pt.y += pt.vy * dt;
       pt.z += pt.vz * dt;
-      pt.rx += dt * 8;
-      pt.ry += dt * 8;
+      if (pt.isShell && pt.y <= 0.035 && pt.vy < 0) {
+        pt.y = 0.035;
+        pt.vy = -pt.vy * 0.42;
+        pt.vx *= 0.65;
+        pt.vz *= 0.65;
+      }
+      pt.rx += dt * (pt.isShell ? 14 : 8);
+      pt.ry += dt * (pt.isShell ? 11 : 8);
       if (pt.life <= 0) this.particles.splice(i, 1);
     }
     for (let i = this.floatingDamage.length - 1; i >= 0; i--) {
@@ -1583,6 +1648,7 @@ export class GameSimulation {
       cameraPos: [p.x, p.y + p.eyeHeight, p.z],
       cameraYaw: camYaw,
       cameraPitch: camPitch,
+      cameraRoll: p.cameraRoll || 0,
       fovDeg,
       map: this.map,
       bots: otherActors,
@@ -1597,8 +1663,12 @@ export class GameSimulation {
         ads: p.ads,
         recoil: p.recoilKick,
         reloadProgress: p.reloadTimer > 0 ? 1 - p.reloadTimer / weapon.reloadTime : 0,
+        equipProgress: p.equipDuration > 0 ? clamp(1 - (p.equipTimer || 0) / p.equipDuration, 0, 1) : 1,
         bobX,
         bobY,
+        swayX: p.swayX || 0,
+        swayY: p.swayY || 0,
+        landDip: p.landDip || 0,
         slideTilt: p.slideTimer > 0 ? 0.22 : 0,
         muzzleTimer: p.muzzleTimer,
       },

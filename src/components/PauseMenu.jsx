@@ -125,7 +125,7 @@ export default function PauseMenu({
               <input
                 type="range"
                 min="0.4"
-                max="2.5"
+                max="3.0"
                 step="0.05"
                 value={config.touchSensitivity}
                 onChange={(e) => onUpdateConfig({ touchSensitivity: Number(e.target.value) })}
@@ -138,8 +138,8 @@ export default function PauseMenu({
               </div>
               <input
                 type="range"
-                min="0.8"
-                max="1.3"
+                min="0.65"
+                max="1.6"
                 step="0.05"
                 value={config.mobileBtnScale}
                 onChange={(e) => onUpdateConfig({ mobileBtnScale: Number(e.target.value) })}

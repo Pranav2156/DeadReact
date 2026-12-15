@@ -241,11 +241,7 @@ export default function HUD({ hud, showScoreboard, pointerLocked, mapBlocks, mob
           <div>
             <span className="hp-num tabular">{hud.hp}</span>
             <span style={{ fontSize: 11, color: '#8c96a6', marginLeft: 4, fontWeight: 700 }}>HP</span>
-            {hud.spawnProtect && (
-              <span style={{ fontSize: 10, color: '#60a5fa', marginLeft: 8, fontWeight: 800 }}>
-                PROTECTED
-              </span>
-            )}
+            {hud.spawnProtect && <span className="hp-protect-tag">SHIELDED</span>}
           </div>
           {hud.shield > 0 && <div className="shield-num tabular">+{hud.shield} SH</div>}
         </div>

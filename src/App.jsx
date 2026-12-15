@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SoundEngine } from './engine/audio.js';
 import { GameSimulation } from './game/simulation.js';
+import { loadUserSettings, saveUserSettings } from './game/mobileLayout.js';
 import { MultiplayerClient } from './net/multiplayer.js';
 import GameCanvas from './components/GameCanvas.jsx';
 import HUD from './components/HUD.jsx';
@@ -29,7 +30,12 @@ export default function App() {
 
   const [phase, setPhase] = useState('menu'); // 'menu' | 'playing' | 'paused' | 'gameover'
   const [config, setConfig] = useState(() => ({ ...simRef.current.config }));
-  const [volume, setVolume] = useState(0.6);
+  const [volume, setVolume] = useState(() => {
+    const savedVol = loadUserSettings().volume;
+    const vol = typeof savedVol === 'number' ? savedVol : 0.6;
+    soundRef.current.setVolume(vol);
+    return vol;
+  });
   const [hud, setHud] = useState(() => simRef.current.getHudSnapshot());
   const [pointerLocked, setPointerLocked] = useState(false);
   const [showScoreboard, setShowScoreboard] = useState(false);
@@ -155,6 +161,7 @@ export default function App() {
   const handleChangeVolume = useCallback((v) => {
     setVolume(v);
     soundRef.current.setVolume(v);
+    saveUserSettings({ volume: v });
   }, []);
 
   const handleDeploySolo = useCallback(() => {
@@ -359,8 +366,9 @@ export default function App() {
         <HudLayoutEditor
           initialLayout={config.mobileLayout}
           btnScale={config.mobileBtnScale || 1.0}
-          onSave={(newLayout) => {
-            handleUpdateConfig({ mobileLayout: newLayout });
+          touchSensitivity={config.touchSensitivity || 1.25}
+          onSave={(newLayout, extraSettings) => {
+            handleUpdateConfig({ mobileLayout: newLayout, ...(extraSettings || {}) });
             setEditingMobileHud(false);
           }}
           onCancel={() => setEditingMobileHud(false)}

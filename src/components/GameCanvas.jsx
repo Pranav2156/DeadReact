@@ -118,6 +118,12 @@ export default function GameCanvas({
           e.preventDefault();
           onScoreboardChange?.(true);
           break;
+        case 'Escape':
+        case 'KeyP':
+          e.preventDefault();
+          clearInputs();
+          onPause?.();
+          break;
         default:
           break;
       }

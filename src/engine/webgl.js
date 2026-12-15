@@ -2,6 +2,7 @@ import {
   mat4Create,
   mat4Multiply,
   mat4Perspective,
+  mat4Ortho,
   mat4LookAt,
   mat4Compose,
   DEG2RAD,
@@ -34,27 +35,74 @@ uniform vec3 uSunDir;
 uniform vec3 uFogColor;
 uniform vec3 uZenithColor;
 uniform vec3 uMidSkyColor;
+uniform float uTime;
 out vec4 outColor;
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float noise2(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i);
+  float b = hash21(i + vec2(1.0, 0.0));
+  float c = hash21(i + vec2(0.0, 1.0));
+  float d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbmClouds(vec2 p) {
+  float v = 0.0;
+  v += 0.55 * noise2(p);
+  v += 0.30 * noise2(p * 2.1 + vec2(3.2, -1.7));
+  v += 0.15 * noise2(p * 4.3 + vec2(-2.1, 4.4));
+  return v;
+}
+
 void main() {
   vec3 dir = normalize(vDir);
   float h = clamp(dir.y, -0.2, 1.0);
 
-  vec3 zenith = uZenithColor;
-  vec3 midSky = uMidSkyColor;
-  vec3 horizon = uFogColor;
+  vec3 col = mix(uFogColor, uMidSkyColor, smoothstep(-0.02, 0.28, h));
+  col = mix(col, uZenithColor, smoothstep(0.25, 0.88, h));
 
-  vec3 col = mix(horizon, midSky, smoothstep(-0.02, 0.28, h));
-  col = mix(col, zenith, smoothstep(0.25, 0.88, h));
+  // Soft drifting stylized sky clouds above horizon
+  if (dir.y > 0.03) {
+    vec2 cloudUv = dir.xz / (dir.y + 0.18) * 1.35 + vec2(uTime * 0.012, uTime * 0.006);
+    float c = fbmClouds(cloudUv);
+    float cloudMask = smoothstep(0.56, 0.82, c) * smoothstep(0.04, 0.28, dir.y);
+    vec3 cloudCol = mix(uFogColor * 0.95 + vec3(0.08), vec3(1.0, 0.98, 0.95), 0.65);
+    col = mix(col, cloudCol, cloudMask * 0.42);
+  }
 
   float sunAmt = max(dot(dir, normalize(uSunDir)), 0.0);
-  col += vec3(1.0, 0.92, 0.75) * pow(sunAmt, 14.0) * 0.35;
+  col += vec3(1.0, 0.92, 0.75) * pow(sunAmt, 14.0) * 0.32;
   col += vec3(1.0, 0.98, 0.92) * smoothstep(0.9965, 0.9992, sunAmt) * 0.9;
 
   if (dir.y < 0.0) {
-    col = mix(horizon, horizon * 0.72, clamp(-dir.y * 5.0, 0.0, 1.0));
+    col = mix(uFogColor, uFogColor * 0.72, clamp(-dir.y * 5.0, 0.0, 1.0));
   }
   outColor = vec4(col, 1.0);
 }
+`;
+
+const SHADOW_VS = `#version 300 es
+precision highp float;
+in vec3 aPosition;
+uniform mat4 uModel;
+uniform mat4 uLightViewProj;
+void main() {
+  gl_Position = uLightViewProj * uModel * vec4(aPosition, 1.0);
+}
+`;
+
+const SHADOW_FS = `#version 300 es
+precision highp float;
+void main() {}
 `;
 
 const LIT_VS = `#version 300 es
@@ -65,16 +113,21 @@ in vec2 aUv;
 
 uniform mat4 uModel;
 uniform mat4 uViewProj;
+uniform mat4 uLightViewProj;
 
 out vec3 vWorldPos;
 out vec3 vNormal;
 out vec2 vUv;
+out vec4 vShadowPos;
 
 void main() {
   vec4 worldPos = uModel * vec4(aPosition, 1.0);
+  vec3 worldNormal = normalize(mat3(uModel) * aNormal);
   vWorldPos = worldPos.xyz;
-  vNormal = normalize(mat3(uModel) * aNormal);
+  vNormal = worldNormal;
   vUv = aUv;
+  // Normal-offset shadow sampling eliminates ramp & wall shadow acne cleanly
+  vShadowPos = uLightViewProj * vec4(worldPos.xyz + worldNormal * 0.06, 1.0);
   gl_Position = uViewProj * worldPos;
 }
 `;
@@ -84,8 +137,13 @@ precision highp float;
 in vec3 vWorldPos;
 in vec3 vNormal;
 in vec2 vUv;
+in vec4 vShadowPos;
 
 uniform sampler2D uTex;
+uniform highp sampler2DShadow uShadowMap;
+uniform float uShadowEnabled;
+uniform float uShadowTexel;
+
 uniform vec4 uColor;
 uniform vec3 uEmissive;
 uniform float uWorldUV;
@@ -103,6 +161,34 @@ uniform vec3 uFlashColor;
 uniform float uFlashIntensity;
 
 out vec4 outColor;
+
+float calcShadow(vec4 shadowPos, float ndl) {
+  if (uShadowEnabled < 0.5 || ndl <= 0.0) return 0.25;
+  vec3 proj = shadowPos.xyz / shadowPos.w * 0.5 + 0.5;
+  if (proj.z > 0.999 || proj.z < 0.0) return 1.0;
+
+  float edgeDist = max(abs(proj.x - 0.5), abs(proj.y - 0.5));
+  if (edgeDist > 0.495) return 1.0;
+
+  float bias = max(0.00045, 0.0014 * (1.0 - ndl));
+  float refZ = proj.z - bias;
+
+  // 3x3 PCF soft shadow filter
+  float sum = 0.0;
+  for (int x = -1; x <= 1; x++) {
+    for (int y = -1; y <= 1; y++) {
+      vec2 off = vec2(float(x), float(y)) * uShadowTexel;
+      sum += texture(uShadowMap, vec3(proj.xy + off, refZ));
+    }
+  }
+  float rawShadow = sum / 9.0;
+  float borderFade = smoothstep(0.42, 0.495, edgeDist);
+  return mix(rawShadow, 1.0, borderFade);
+}
+
+vec3 acesToneMap(vec3 x) {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
 
 void main() {
   vec3 n = normalize(vNormal);
@@ -131,41 +217,44 @@ void main() {
     vec3 sun = normalize(uSunDir);
     vec3 viewDir = normalize(uCameraPos - vWorldPos);
 
-    // Directional sun + wrapped diffuse for clean readable shadows
     float ndl = dot(n, sun);
-    float diff = max(ndl, 0.0) * 0.78 + max(ndl * 0.5 + 0.5, 0.0) * 0.14;
+    float shadow = calcShadow(vShadowPos, ndl);
 
-    // Hemisphere ambient (cool sky from above, warm bounce from concrete floor)
+    float diff = max(ndl, 0.0) * 0.85 * shadow + max(ndl * 0.4 + 0.6, 0.0) * 0.10;
+
+    // Grounded contact AO near floor plane + hemisphere ambient
+    float groundAo = mix(0.84, 1.0, smoothstep(0.0, 0.6, vWorldPos.y));
     float hemi = n.y * 0.5 + 0.5;
-    vec3 ambient = mix(vec3(0.32, 0.34, 0.38), vec3(0.56, 0.65, 0.76), hemi) * 0.62;
+    vec3 ambient = mix(vec3(0.30, 0.34, 0.40), vec3(0.56, 0.66, 0.78), hemi) * 0.62 * groundAo;
 
-    // Subtle secondary rim fill opposite sun
-    float backFill = max(dot(n, normalize(vec3(-sun.x, 0.3, -sun.z))), 0.0) * 0.16;
+    // Subtle secondary rim fill & sky fresnel silhouette separation
+    float backFill = max(dot(n, normalize(vec3(-sun.x, 0.3, -sun.z))), 0.0) * 0.14;
+    float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 3.2) * 0.12;
 
-    // Specular highlight
     vec3 halfVec = normalize(sun + viewDir);
-    float spec = pow(max(dot(n, halfVec), 0.0), 36.0) * uSpecStrength;
+    float spec = pow(max(dot(n, halfVec), 0.0), 38.0) * uSpecStrength * shadow;
 
-    // Dynamic muzzle flash light
     vec3 flashLight = vec3(0.0);
     if (uFlashIntensity > 0.001) {
       vec3 toFlash = uFlashPos - vWorldPos;
-      float d2 = dot(toFlash, toFlash) + 0.6;
-      float atten = uFlashIntensity / (1.0 + d2 * 0.22);
+      float d2 = dot(toFlash, toFlash) + 0.5;
+      float atten = uFlashIntensity / (1.0 + d2 * 0.2);
       float fDiff = max(dot(n, normalize(toFlash)), 0.0);
       flashLight = uFlashColor * atten * (0.25 + 0.75 * fDiff);
     }
 
     lit = albedo * (ambient + uSunColor * (diff + backFill) + flashLight)
         + uSunColor * spec
+        + vec3(0.75, 0.85, 1.0) * fresnel
         + uEmissive;
+
+    lit = mix(lit, acesToneMap(lit * 1.08), 0.55);
   }
 
-  // Distance fog (disabled when density <= 0)
   if (uFogDensity > 0.0001) {
     float dist = length(uCameraPos - vWorldPos);
     float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 1.5));
-    lit = mix(lit, uFogColor, clamp(fogFactor, 0.0, 0.85));
+    lit = mix(lit, uFogColor, clamp(fogFactor, 0.0, 0.84));
   }
 
   outColor = vec4(lit, alpha);
@@ -246,7 +335,6 @@ export class WebGLRenderer {
     const gl = canvas.getContext('webgl2', {
       antialias: true,
       alpha: false,
-      stencil: true,
       powerPreference: 'high-performance',
     });
     if (!gl) {
@@ -256,6 +344,7 @@ export class WebGLRenderer {
     this.canvas = canvas;
 
     this.skyProg = createProgram(gl, SKY_VS, SKY_FS);
+    this.shadowProg = createProgram(gl, SHADOW_VS, SHADOW_FS);
     this.litProg = createProgram(gl, LIT_VS, LIT_FS);
 
     this.skyUniforms = {
@@ -264,12 +353,22 @@ export class WebGLRenderer {
       uFogColor: gl.getUniformLocation(this.skyProg, 'uFogColor'),
       uZenithColor: gl.getUniformLocation(this.skyProg, 'uZenithColor'),
       uMidSkyColor: gl.getUniformLocation(this.skyProg, 'uMidSkyColor'),
+      uTime: gl.getUniformLocation(this.skyProg, 'uTime'),
+    };
+
+    this.shadowUniforms = {
+      uModel: gl.getUniformLocation(this.shadowProg, 'uModel'),
+      uLightViewProj: gl.getUniformLocation(this.shadowProg, 'uLightViewProj'),
     };
 
     this.litUniforms = {
       uModel: gl.getUniformLocation(this.litProg, 'uModel'),
       uViewProj: gl.getUniformLocation(this.litProg, 'uViewProj'),
+      uLightViewProj: gl.getUniformLocation(this.litProg, 'uLightViewProj'),
       uTex: gl.getUniformLocation(this.litProg, 'uTex'),
+      uShadowMap: gl.getUniformLocation(this.litProg, 'uShadowMap'),
+      uShadowEnabled: gl.getUniformLocation(this.litProg, 'uShadowEnabled'),
+      uShadowTexel: gl.getUniformLocation(this.litProg, 'uShadowTexel'),
       uColor: gl.getUniformLocation(this.litProg, 'uColor'),
       uEmissive: gl.getUniformLocation(this.litProg, 'uEmissive'),
       uWorldUV: gl.getUniformLocation(this.litProg, 'uWorldUV'),
@@ -287,9 +386,10 @@ export class WebGLRenderer {
     };
 
     this.textures = createProceduralTextures(gl);
+    this._initShadowMap(gl);
 
     const boxGeom = createUnitBox();
-    const cylGeom = createCylinder(12);
+    const cylGeom = createCylinder(14);
     const sphGeom = createSphere(10, 14);
     const skyGeom = createSphere(12, 18);
 
@@ -305,6 +405,9 @@ export class WebGLRenderer {
     this.projMat = mat4Create();
     this.viewMat = mat4Create();
     this.viewProjMat = mat4Create();
+    this.lightProjMat = mat4Create();
+    this.lightViewMat = mat4Create();
+    this.lightViewProjMat = mat4Create();
     this.skyViewMat = mat4Create();
     this.skyViewProjMat = mat4Create();
     this.vmProjMat = mat4Create();
@@ -320,6 +423,38 @@ export class WebGLRenderer {
     gl.depthFunc(gl.LEQUAL);
     gl.enable(gl.CULL_FACE);
     gl.cullFace(gl.BACK);
+  }
+
+  _initShadowMap(gl) {
+    this.shadowSize = 2048;
+    this.shadowTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.DEPTH_COMPONENT24,
+      this.shadowSize,
+      this.shadowSize,
+      0,
+      gl.DEPTH_COMPONENT,
+      gl.UNSIGNED_INT,
+      null
+    );
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+
+    this.shadowFBO = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFBO);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.shadowTex, 0);
+    gl.drawBuffers([gl.NONE]);
+    gl.readBuffer(gl.NONE);
+
+    this.shadowSupported = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
   registerMapRamps(ramps) {
@@ -377,12 +512,76 @@ export class WebGLRenderer {
     gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
   }
 
+  _renderShadowPass(sceneData) {
+    const gl = this.gl;
+    const { cameraPos, map, bots } = sceneData;
+
+    const span = Math.min(62, Math.max(44, map.halfSize * 1.1));
+    // Texel-snap light target to prevent shadow shimmer while moving
+    const texelWorld = (span * 2) / this.shadowSize;
+    const snapX = Math.round(cameraPos[0] / texelWorld) * texelWorld;
+    const snapZ = Math.round(cameraPos[2] / texelWorld) * texelWorld;
+
+    const sdLen = Math.hypot(this.sunDir[0], this.sunDir[1], this.sunDir[2]) || 1;
+    const sx = this.sunDir[0] / sdLen;
+    const sy = this.sunDir[1] / sdLen;
+    const sz = this.sunDir[2] / sdLen;
+
+    const lightEye = [snapX + sx * 75, sy * 75, snapZ + sz * 75];
+    mat4LookAt(this.lightViewMat, lightEye, [snapX, 0, snapZ], [0, 1, 0]);
+    mat4Ortho(this.lightProjMat, -span, span, -span, span, 10, 165);
+    mat4Multiply(this.lightViewProjMat, this.lightProjMat, this.lightViewMat);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFBO);
+    gl.viewport(0, 0, this.shadowSize, this.shadowSize);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(1.8, 3.0);
+
+    gl.useProgram(this.shadowProg);
+    gl.uniformMatrix4fv(this.shadowUniforms.uLightViewProj, false, this.lightViewProjMat);
+    this.boundVao = null;
+
+    const drawShadowMesh = (mesh) => {
+      this._bindMesh(mesh);
+      gl.uniformMatrix4fv(this.shadowUniforms.uModel, false, this.modelMat);
+      gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
+    };
+
+    // Map geometry casters (skip floor, tiny road paint, glass)
+    for (let i = 0; i < map.renderBlocks.length; i++) {
+      const b = map.renderBlocks[i];
+      if (b.max[1] <= 0.05 || b.sy <= 0.05 || b.tex === 'glass') continue;
+      mat4Compose(this.modelMat, b.cx, b.cy, b.cz, 0, 0, 0, b.sx, b.sy, b.sz);
+      drawShadowMesh(b.shape === 'cyl' ? this.meshes.cylinder : this.meshes.box);
+    }
+
+    mat4Compose(this.modelMat, 0, 0, 0, 0, 0, 0, 1, 1, 1);
+    for (let i = 0; i < this.rampMeshes.length; i++) {
+      drawShadowMesh(this.rampMeshes[i]);
+    }
+
+    // Bots cast crisp articulated silhouettes
+    for (let i = 0; i < bots.length; i++) {
+      const bot = bots[i];
+      if (!bot.alive) continue;
+      const h = bot.crouching ? 1.15 : 1.65;
+      mat4Compose(this.modelMat, bot.x, bot.y + h * 0.5, bot.z, 0, -bot.yaw, 0, 0.56, h, 0.36);
+      drawShadowMesh(this.meshes.box);
+    }
+
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+  }
+
   renderScene(sceneData) {
     const gl = this.gl;
     const {
       cameraPos,
       cameraYaw,
       cameraPitch,
+      cameraRoll = 0,
       fovDeg,
       map,
       bots,
@@ -402,19 +601,29 @@ export class WebGLRenderer {
     const sunColor = theme.sunColor || [1.0, 0.96, 0.88];
     const fogDensity = theme.fogDensity ?? 0.0072;
 
+    // 0. Directional Sun Shadow Pass
+    if (this.shadowSupported) {
+      this._renderShadowPass(sceneData);
+    }
+
     const aspect = Math.max(this.canvas.width, 1) / Math.max(this.canvas.height, 1);
     mat4Perspective(this.projMat, fovDeg * DEG2RAD, aspect, 0.08, 360);
 
     const fwd = getForwardVector(cameraYaw, cameraPitch);
     const target = [cameraPos[0] + fwd[0], cameraPos[1] + fwd[1], cameraPos[2] + fwd[2]];
-    mat4LookAt(this.viewMat, cameraPos, target, [0, 1, 0]);
+    const rollRight = [Math.cos(cameraYaw), 0, Math.sin(cameraYaw)];
+    const camUp = [
+      rollRight[0] * Math.sin(cameraRoll),
+      Math.cos(cameraRoll),
+      rollRight[2] * Math.sin(cameraRoll),
+    ];
+    mat4LookAt(this.viewMat, cameraPos, target, camUp);
     mat4Multiply(this.viewProjMat, this.projMat, this.viewMat);
 
     gl.clearColor(this.fogColor[0], this.fogColor[1], this.fogColor[2], 1.0);
-    gl.clearStencil(0);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-    // 1. Sky Dome
+    // 1. Animated Sky Dome
     this.skyViewMat.set(this.viewMat);
     this.skyViewMat[12] = 0;
     this.skyViewMat[13] = 0;
@@ -429,17 +638,25 @@ export class WebGLRenderer {
     gl.uniform3fv(this.skyUniforms.uFogColor, this.fogColor);
     gl.uniform3fv(this.skyUniforms.uZenithColor, zenith);
     gl.uniform3fv(this.skyUniforms.uMidSkyColor, midSky);
+    gl.uniform1f(this.skyUniforms.uTime, time);
     this._bindMesh(this.meshes.sky);
     gl.drawElements(gl.TRIANGLES, this.meshes.sky.count, gl.UNSIGNED_SHORT, 0);
     gl.depthMask(true);
     gl.enable(gl.CULL_FACE);
 
-    // 2. World Geometry Pass
+    // 2. World Geometry Pass with Real PCF Shadow Mapping
     gl.useProgram(this.litProg);
     this.boundVao = null;
     this.boundTex = null;
     const u = this.litUniforms;
     gl.uniform1i(u.uTex, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
+    gl.uniform1i(u.uShadowMap, 1);
+    gl.uniform1f(u.uShadowEnabled, this.shadowSupported ? 1.0 : 0.0);
+    gl.uniform1f(u.uShadowTexel, 1.0 / this.shadowSize);
+    gl.uniformMatrix4fv(u.uLightViewProj, false, this.lightViewProjMat);
+
     gl.uniformMatrix4fv(u.uViewProj, false, this.viewProjMat);
     gl.uniform3fv(u.uCameraPos, cameraPos);
     gl.uniform3fv(u.uSunDir, this.sunDir);
@@ -455,9 +672,14 @@ export class WebGLRenderer {
       gl.uniform1f(u.uFlashIntensity, 0.0);
     }
 
-    // Map blocks (floor, walls, containers, crates, buildings, cylindrical tanks/drums)
+    // Map blocks (with crisp polygon offset on thin road markings so zero Z-fighting!)
     for (let i = 0; i < map.renderBlocks.length; i++) {
       const b = map.renderBlocks[i];
+      const isOverlayDecal = b.sy <= 0.05 && !b.collider;
+      if (isOverlayDecal) {
+        gl.enable(gl.POLYGON_OFFSET_FILL);
+        gl.polygonOffset(-1.5, -1.5);
+      }
       mat4Compose(this.modelMat, b.cx, b.cy, b.cz, 0, 0, 0, b.sx, b.sy, b.sz);
       this._drawMesh(b.shape === 'cyl' ? this.meshes.cylinder : this.meshes.box, b.tex, b.color, {
         worldUV: b.shape !== 'cyl',
@@ -465,41 +687,12 @@ export class WebGLRenderer {
         spec: b.spec ?? 0.12,
         emissive: b.emissive,
       });
+      if (isOverlayDecal) {
+        gl.disable(gl.POLYGON_OFFSET_FILL);
+      }
     }
 
-    // Stencil-guarded directional ground shadows for solid blocks (prevents double-darkening)
-    const sunY = Math.max(0.45, this.sunDir[1]);
-    const shOffX = -(this.sunDir[0] / sunY) * 0.42;
-    const shOffZ = -(this.sunDir[2] / sunY) * 0.42;
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.enable(gl.STENCIL_TEST);
-    gl.stencilFunc(gl.EQUAL, 0, 0xff);
-    gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
-    gl.depthMask(false);
-    for (let i = 0; i < map.renderBlocks.length; i++) {
-      const b = map.renderBlocks[i];
-      if (!b.castShadow) continue;
-      const h = b.max[1];
-      mat4Compose(
-        this.modelMat,
-        b.cx + shOffX * h,
-        0.015,
-        b.cz + shOffZ * h,
-        0,
-        0,
-        0,
-        b.sx + Math.abs(shOffX * h) * 0.65,
-        0.01,
-        b.sz + Math.abs(shOffZ * h) * 0.65
-      );
-      this._drawMesh(this.meshes.box, 'solid', [0.05, 0.07, 0.11, 0.24], { unlit: true });
-    }
-    gl.depthMask(true);
-    gl.disable(gl.STENCIL_TEST);
-    gl.disable(gl.BLEND);
-
-    // Ramps (identity transform since ramp mesh vertices are in world coords)
+    // Ramps
     mat4Compose(this.modelMat, 0, 0, 0, 0, 0, 0, 1, 1, 1);
     for (let i = 0; i < this.rampMeshes.length; i++) {
       const rm = this.rampMeshes[i];
@@ -523,7 +716,6 @@ export class WebGLRenderer {
         unlit: false,
       });
 
-      // Floating chevron ring
       const floatY = pad.y + 0.45 + Math.sin(time * 4.5 + i) * 0.12;
       mat4Compose(this.modelMat, pad.x, floatY, pad.z, 0, time * 2.5, Math.PI * 0.25, 0.35, 0.35, 0.35);
       this._drawMesh(this.meshes.box, 'solid', [0.2, 0.95, 1.0, 1], {
@@ -532,21 +724,19 @@ export class WebGLRenderer {
       });
     }
 
-    // Pickups (rotating floating crates/medkits)
+    // Pickups
     for (let i = 0; i < pickups.length; i++) {
       const p = pickups[i];
       if (!p.active) continue;
       const bob = Math.sin(time * 3.5 + i * 1.3) * 0.14;
       const rot = time * 2.1 + i;
 
-      // Pedestal ring
       mat4Compose(this.modelMat, p.x, p.y + 0.04, p.z, 0, 0, 0, 0.9, 0.08, 0.9);
       this._drawMesh(this.meshes.cylinder, 'solid', [0.2, 0.24, 0.28, 1], { spec: 0.3 });
 
       if (p.type === 'health') {
         mat4Compose(this.modelMat, p.x, p.y + 0.65 + bob, p.z, 0, rot, 0, 0.56, 0.56, 0.56);
         this._drawMesh(this.meshes.box, 'solid', [0.95, 0.98, 1.0, 1], { spec: 0.35 });
-        // Red cross bars
         mat4Compose(this.modelMat, p.x, p.y + 0.65 + bob, p.z, 0, rot, 0, 0.6, 0.14, 0.38);
         this._drawMesh(this.meshes.box, 'solid', [0.15, 0.92, 0.48, 1], {
           emissive: [0.06, 0.55, 0.22],
@@ -556,7 +746,6 @@ export class WebGLRenderer {
           emissive: [0.06, 0.55, 0.22],
         });
       } else {
-        // Shield / Armor orb
         mat4Compose(this.modelMat, p.x, p.y + 0.68 + bob, p.z, 0.3, rot, 0.2, 0.52, 0.52, 0.52);
         this._drawMesh(this.meshes.box, 'solid', [0.18, 0.68, 1.0, 1], {
           emissive: [0.08, 0.38, 0.72],
@@ -565,14 +754,14 @@ export class WebGLRenderer {
       }
     }
 
-    // 3. Bots (articulated 3D humanoid characters)
+    // 3. Articulated Bots & Remote Players
     for (let i = 0; i < bots.length; i++) {
       const bot = bots[i];
       if (!bot.alive && bot.deathTimer <= 0) continue;
       this._renderBot(bot, time);
     }
 
-    // 4. Tracers & Particles (blended / unlit)
+    // 4. Tracers & Particles
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
@@ -604,18 +793,31 @@ export class WebGLRenderer {
       const pt = particles[i];
       const alpha = Math.max(0, pt.life / pt.maxLife);
       const s = pt.size * (0.4 + 0.6 * alpha);
-      mat4Compose(this.modelMat, pt.x, pt.y, pt.z, pt.rx, pt.ry, 0, s, s, s);
+      mat4Compose(
+        this.modelMat,
+        pt.x,
+        pt.y,
+        pt.z,
+        pt.rx,
+        pt.ry,
+        0,
+        pt.sx ? pt.sx : s,
+        pt.sy ? pt.sy : s,
+        pt.sz ? pt.sz : s
+      );
       this._drawMesh(this.meshes.box, 'solid', [pt.color[0], pt.color[1], pt.color[2], alpha], {
         emissive: pt.emissive ? [pt.color[0] * 0.9, pt.color[1] * 0.9, pt.color[2] * 0.9] : [0, 0, 0],
         unlit: Boolean(pt.emissive),
+        spec: pt.spec ?? 0.4,
       });
     }
 
     gl.depthMask(true);
     gl.disable(gl.BLEND);
 
-    // 5. First-person Weapon Viewmodel (rendered with cleared depth buffer)
+    // 5. First-Person Animated Viewmodel Pass (with shadow disabled so gun is crisp)
     if (viewmodel && viewmodel.visible) {
+      gl.uniform1f(u.uShadowEnabled, 0.0);
       this._renderViewmodel(viewmodel, cameraYaw, cameraPitch, aspect);
     }
 
@@ -623,7 +825,6 @@ export class WebGLRenderer {
   }
 
   _renderBot(bot, time) {
-    const gl = this.gl;
     const deathFall = bot.alive ? 0 : Math.min(1, 1 - bot.deathTimer / 0.65);
     const crouchScale = bot.crouching ? 0.72 : 1.0;
     const hitFlash = bot.hitFlash > 0 ? 0.55 : 0.0;
@@ -645,32 +846,26 @@ export class WebGLRenderer {
     const bz = bot.z;
     const yawRot = -bot.yaw;
 
-    // Ground contact shadow beneath bot
-    if (bot.alive) {
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.depthMask(false);
-      mat4Compose(this.modelMat, bx, by + 0.015, bz, 0, 0, 0, 0.85, 0.015, 0.85);
-      this._drawMesh(this.meshes.cylinder, 'solid', [0.05, 0.08, 0.12, 0.34], { unlit: true });
-      gl.depthMask(true);
-      gl.disable(gl.BLEND);
-    }
-
-    // Helper to position part in bot local frame (facing -Z)
     const cy = Math.cos(yawRot);
     const sy = Math.sin(yawRot);
+    const speedRatio = Math.min(1, (bot.moveSpeed || 0) / 6.5);
+    const inAir = bot.onGround === false;
+    const stride = inAir ? 0.25 : Math.sin(bot.walkPhase) * speedRatio * 0.62;
+    const strideBounce = inAir || !bot.alive ? 0 : Math.abs(Math.sin(bot.walkPhase)) * speedRatio * 0.045;
+    const leanFwd = bot.alive ? -speedRatio * 0.14 : 0;
+    const reloadDip = bot.reloadTimer > 0 && bot.alive ? 0.45 : 0;
+
     const placeLocal = (lx, ly, lz, rx, ry, rz, sx, syScale, sz) => {
-      // Apply death pitch backward around feet
       let px = lx;
-      let py = ly * crouchScale;
+      let py = ly * crouchScale + strideBounce;
       let pz = lz;
       if (deathFall > 0) {
-        const angle = deathFall * 1.45;
+        const angle = deathFall * 1.48;
         const ca = Math.cos(angle);
         const sa = Math.sin(angle);
         const npy = py * ca - pz * sa;
         const npz = py * sa + pz * ca;
-        py = npy + 0.12 * deathFall;
+        py = npy + 0.14 * deathFall;
         pz = npz;
         rx += angle;
       }
@@ -680,47 +875,46 @@ export class WebGLRenderer {
       mat4Compose(this.modelMat, wx, wy, wz, rx, yawRot + ry, rz, sx, syScale, sz);
     };
 
-    const stride = Math.sin(bot.walkPhase) * Math.min(1, bot.moveSpeed / 5.5) * 0.55;
-
-    // Legs
+    // Articulated Legs + Knee Pads
     placeLocal(-0.15, 0.34, 0, stride, 0, 0, 0.2, 0.66 * crouchScale, 0.22);
-    this._drawMesh(this.meshes.box, 'solid', darkArmor, { emissive: emFlash, spec: 0.15 });
+    this._drawMesh(this.meshes.box, 'solid', darkArmor, { emissive: emFlash, spec: 0.2 });
 
     placeLocal(0.15, 0.34, 0, -stride, 0, 0, 0.2, 0.66 * crouchScale, 0.22);
-    this._drawMesh(this.meshes.box, 'solid', darkArmor, { emissive: emFlash, spec: 0.15 });
+    this._drawMesh(this.meshes.box, 'solid', darkArmor, { emissive: emFlash, spec: 0.2 });
 
-    // Torso tactical vest
-    placeLocal(0, 1.0, 0, 0, 0, 0, 0.54, 0.64 * crouchScale, 0.32);
-    this._drawMesh(this.meshes.box, 'solid', primary, { emissive: emFlash, spec: 0.28 });
+    // Torso tactical vest + backpack + shoulder pads
+    placeLocal(0, 1.0, 0, leanFwd, 0, 0, 0.54, 0.64 * crouchScale, 0.32);
+    this._drawMesh(this.meshes.box, 'solid', primary, { emissive: emFlash, spec: 0.32 });
 
-    // Chest plate accent
-    placeLocal(0, 1.06, -0.14, 0, 0, 0, 0.4, 0.32 * crouchScale, 0.1);
-    this._drawMesh(this.meshes.box, 'solid', darkArmor, { emissive: emFlash, spec: 0.35 });
+    placeLocal(0, 1.06, -0.14, leanFwd, 0, 0, 0.4, 0.32 * crouchScale, 0.1);
+    this._drawMesh(this.meshes.box, 'solid', darkArmor, { emissive: emFlash, spec: 0.4 });
 
-    // Head + Visor
-    placeLocal(0, 1.54, 0, bot.pitch * 0.5, 0, 0, 0.36, 0.36, 0.36);
-    this._drawMesh(this.meshes.box, 'solid', primary, { emissive: emFlash, spec: 0.35 });
+    // Tactical Backpack
+    placeLocal(0, 1.04, 0.2, leanFwd, 0, 0, 0.34, 0.44 * crouchScale, 0.14);
+    this._drawMesh(this.meshes.box, 'solid', [0.22, 0.26, 0.32, 1], { emissive: emFlash, spec: 0.25 });
 
-    // Glowing Visor slit facing -Z
-    placeLocal(0, 1.56, -0.16, bot.pitch * 0.5, 0, 0, 0.31, 0.12, 0.08);
+    // Helmet + Visor
+    placeLocal(0, 1.54, 0, bot.pitch * 0.5 + leanFwd * 0.5, 0, 0, 0.36, 0.36, 0.36);
+    this._drawMesh(this.meshes.box, 'solid', primary, { emissive: emFlash, spec: 0.38 });
+
+    placeLocal(0, 1.56, -0.16, bot.pitch * 0.5 + leanFwd * 0.5, 0, 0, 0.31, 0.12, 0.08);
     this._drawMesh(this.meshes.box, 'solid', [visorGlow[0], visorGlow[1], visorGlow[2], 1], {
       emissive: visorGlow,
       unlit: true,
     });
 
-    // Arms
-    placeLocal(-0.34, 1.02, -0.05, -0.35 - stride * 0.4, 0, 0.12, 0.16, 0.52 * crouchScale, 0.18);
+    // Arms (left swings opposite stride, right aims gun)
+    placeLocal(-0.35, 1.02, -0.05, -0.35 - stride * 0.5, 0, 0.12, 0.16, 0.52 * crouchScale, 0.18);
     this._drawMesh(this.meshes.box, 'solid', darkArmor, { emissive: emFlash });
 
-    placeLocal(0.32, 1.04, -0.18, -1.15 + bot.pitch * 0.8, 0, -0.08, 0.16, 0.52 * crouchScale, 0.18);
+    placeLocal(0.32, 1.04, -0.18, -1.15 + bot.pitch * 0.8 + reloadDip, 0, -0.08, 0.16, 0.52 * crouchScale, 0.18);
     this._drawMesh(this.meshes.box, 'solid', darkArmor, { emissive: emFlash });
 
-    // Bot 3D Weapon
-    const recoilZ = bot.recoil * 0.1;
-    placeLocal(0.24, 1.12, -0.45 + recoilZ, bot.pitch, 0, 0, 0.1, 0.12, 0.56);
-    this._drawMesh(this.meshes.box, 'solid', [0.12, 0.14, 0.17, 1], { spec: 0.45 });
+    // Bot 3D Weapon + muzzle flash
+    const recoilZ = bot.recoil * 0.12;
+    placeLocal(0.24, 1.12 - reloadDip * 0.2, -0.45 + recoilZ, bot.pitch + reloadDip * 0.6, 0, 0, 0.1, 0.12, 0.58);
+    this._drawMesh(this.meshes.box, 'solid', [0.12, 0.14, 0.17, 1], { spec: 0.5 });
 
-    // Bot muzzle burst if just fired
     if (bot.muzzleTimer > 0 && bot.alive) {
       placeLocal(0.24, 1.13, -0.82, 0, time * 15, time * 9, 0.26, 0.26, 0.26);
       this._drawMesh(this.meshes.box, 'solid', [1.0, 0.82, 0.3, 1], {
@@ -740,34 +934,52 @@ export class WebGLRenderer {
     gl.uniform3f(u.uCameraPos, 0, 0, 0);
     gl.uniform1f(u.uFogDensity, 0.0);
 
-    // Transform world sun direction into camera space so turning rotates highlights on gun!
     const cy = Math.cos(cameraYaw), sy = Math.sin(cameraYaw);
     const cp = Math.cos(cameraPitch), sp = Math.sin(cameraPitch);
     const sx = this.sunDir[0], syy = this.sunDir[1], sz = this.sunDir[2];
-    // Cam right = (cy, 0, sy), cam fwd = (sy*cp, sp, -cy*cp), cam up = cross(right, fwd)
     const rx = sx * cy + sz * sy;
     const fz = -(sx * sy * cp + syy * sp - sz * cy * cp);
     const ux = -sy * sp, uy = cp, uz = cy * sp;
     const ry = sx * ux + syy * uy + sz * uz;
     gl.uniform3f(u.uSunDir, rx, ry, fz);
 
-    const { weaponId, ads, recoil, reloadProgress, bobX, bobY, slideTilt, muzzleTimer } = vm;
+    const {
+      weaponId,
+      ads,
+      recoil,
+      reloadProgress,
+      equipProgress = 1,
+      bobX,
+      bobY,
+      swayX = 0,
+      swayY = 0,
+      landDip = 0,
+      slideTilt,
+      muzzleTimer,
+    } = vm;
 
-    // Base weapon offset: hipfire right-lower vs ADS centered
-    const baseX = (1 - ads) * 0.24 + ads * 0.0 + bobX * (1 - ads * 0.8);
-    const baseY = (1 - ads) * -0.21 + ads * -0.135 + bobY * (1 - ads * 0.8) - Math.sin(reloadProgress * Math.PI) * 0.12;
-    const baseZ = (1 - ads) * -0.44 + ads * -0.34 + recoil * 0.075;
+    const equipDrop = (1 - equipProgress) * -0.22;
+    const reloadWave = Math.sin(reloadProgress * Math.PI);
+    const magDrop = reloadProgress > 0 && reloadProgress < 0.85 ? Math.sin((reloadProgress / 0.85) * Math.PI) * -0.18 : 0;
 
-    const rotX = recoil * 0.16 - reloadProgress * 0.45;
-    const rotY = reloadProgress * 0.35;
-    const rotZ = slideTilt * (1 - ads * 0.7) - reloadProgress * 0.45;
+    const baseX = (1 - ads) * 0.24 + bobX * (1 - ads * 0.8) + swayX * (1 - ads * 0.75);
+    const baseY =
+      (1 - ads) * -0.21 +
+      ads * -0.135 +
+      bobY * (1 - ads * 0.8) +
+      swayY * (1 - ads * 0.75) -
+      landDip -
+      reloadWave * 0.1 +
+      equipDrop;
+    const baseZ = (1 - ads) * -0.44 + ads * -0.34 + recoil * 0.078;
 
-    // Helper to compose viewmodel parts around weapon pivot
+    const rotX = recoil * 0.17 - reloadWave * 0.42 + (1 - equipProgress) * -0.45;
+    const rotY = reloadWave * 0.36;
+    const rotZ = slideTilt * (1 - ads * 0.7) - reloadWave * 0.48;
+
     const drawVMPart = (lx, ly, lz, sxScale, syScale, szScale, color, opts = {}) => {
-      // Rotate local offset by (rotX, rotY, rotZ) roughly via compose parent
       const cxr = Math.cos(rotX), sxr = Math.sin(rotX);
       const czr = Math.cos(rotZ), szr = Math.sin(rotZ);
-      // Apply Z then X
       const x1 = lx * czr - ly * szr;
       const y1 = lx * szr + ly * czr;
       const y2 = y1 * cxr - lz * sxr;
@@ -786,56 +998,52 @@ export class WebGLRenderer {
         szScale
       );
       this._drawMesh(opts.cyl ? this.meshes.cylinder : this.meshes.box, 'solid', color, {
-        spec: opts.spec ?? 0.45,
+        spec: opts.spec ?? 0.5,
         emissive: opts.emissive,
         unlit: opts.unlit,
       });
     };
 
     const gunDark = [0.14, 0.16, 0.19, 1];
-    const gunMetal = [0.28, 0.32, 0.38, 1];
+    const gunMetal = [0.30, 0.34, 0.40, 1];
     const accent = vm.accent || [0.18, 0.72, 0.96, 1];
     const glove = [0.22, 0.24, 0.28, 1];
+    const sleeve = [0.14, 0.18, 0.24, 1];
+    const slidePull = recoil * 0.055;
 
     if (weaponId === 'ar') {
-      // Receiver + Upper rail
       drawVMPart(0, 0.01, 0.0, 0.075, 0.09, 0.34, gunDark);
       drawVMPart(0, 0.062, -0.02, 0.05, 0.022, 0.3, gunMetal);
-      // Shroud + Barrel
+      drawVMPart(0.038, 0.028, 0.04 + slidePull, 0.014, 0.014, 0.06, gunMetal); // Animated bolt
       drawVMPart(0, 0.02, -0.24, 0.064, 0.068, 0.2, accent);
       drawVMPart(0, 0.024, -0.39, 0.024, 0.024, 0.16, gunMetal);
-      // Mag + Grip + Stock
-      drawVMPart(0, -0.08, -0.04, 0.045, 0.12, 0.07, gunMetal);
+      drawVMPart(0, -0.08 + magDrop, -0.04, 0.045, 0.12, 0.07, gunMetal); // Animated detachable magazine
       drawVMPart(0, -0.065, 0.1, 0.042, 0.1, 0.05, gunDark);
-      // Open holographic sight frame + glowing green reticle dot
-      drawVMPart(0, 0.078, 0.02, 0.048, 0.012, 0.065, gunDark); // Base
-      drawVMPart(-0.02, 0.10, 0.02, 0.009, 0.036, 0.058, gunDark); // Left post
-      drawVMPart(0.02, 0.10, 0.02, 0.009, 0.036, 0.058, gunDark); // Right post
-      drawVMPart(0, 0.118, 0.02, 0.048, 0.008, 0.058, gunDark); // Top hood
+      drawVMPart(0, 0.078, 0.02, 0.048, 0.012, 0.065, gunDark);
+      drawVMPart(-0.02, 0.10, 0.02, 0.009, 0.036, 0.058, gunDark);
+      drawVMPart(0.02, 0.10, 0.02, 0.009, 0.036, 0.058, gunDark);
+      drawVMPart(0, 0.118, 0.02, 0.048, 0.008, 0.058, gunDark);
       drawVMPart(0, 0.10, 0.02, 0.007, 0.007, 0.007, [0.1, 1.0, 0.6, 1], {
         emissive: [0.15, 1.0, 0.55],
         unlit: true,
       });
-      // Left support hand
       drawVMPart(-0.04, -0.04, -0.18, 0.07, 0.065, 0.12, glove);
+      drawVMPart(-0.07, -0.08, -0.04, 0.08, 0.07, 0.18, sleeve);
     } else if (weaponId === 'sniper') {
-      // Long chassis
       drawVMPart(0, 0.01, 0.02, 0.072, 0.088, 0.42, [0.19, 0.24, 0.22, 1]);
       drawVMPart(0, 0.022, -0.35, 0.028, 0.028, 0.42, gunMetal);
-      drawVMPart(0, 0.022, -0.57, 0.044, 0.044, 0.07, gunDark); // Muzzle brake
-      // Scope mount + long tube
+      drawVMPart(0, 0.022, -0.57, 0.044, 0.044, 0.07, gunDark);
+      drawVMPart(0.04, 0.03, 0.06 + slidePull * 1.4, 0.018, 0.018, 0.07, gunMetal);
       drawVMPart(0, 0.088, -0.02, 0.056, 0.056, 0.26, gunDark);
       drawVMPart(0, 0.088, -0.16, 0.068, 0.068, 0.06, accent);
-      drawVMPart(0, -0.07, 0.04, 0.046, 0.09, 0.08, gunDark);
+      drawVMPart(0, -0.07 + magDrop, 0.04, 0.046, 0.09, 0.08, gunDark);
       drawVMPart(-0.03, -0.04, -0.2, 0.07, 0.065, 0.12, glove);
+      drawVMPart(-0.06, -0.08, -0.05, 0.08, 0.07, 0.18, sleeve);
     } else if (weaponId === 'smg') {
-      // Compact high-tech SMG
       drawVMPart(0, 0.015, -0.02, 0.074, 0.092, 0.28, gunDark);
       drawVMPart(0, 0.045, -0.05, 0.058, 0.036, 0.22, accent);
       drawVMPart(0, 0.02, -0.21, 0.032, 0.032, 0.14, gunMetal);
-      // Extended angled stick mag
-      drawVMPart(0, -0.1, -0.09, 0.038, 0.15, 0.048, gunMetal);
-      // Open micro reflex sight + glowing cyan dot
+      drawVMPart(0, -0.1 + magDrop, -0.09, 0.038, 0.15, 0.048, gunMetal);
       drawVMPart(0, 0.068, 0.01, 0.042, 0.01, 0.048, gunDark);
       drawVMPart(-0.017, 0.086, 0.01, 0.007, 0.03, 0.044, gunDark);
       drawVMPart(0.017, 0.086, 0.01, 0.007, 0.03, 0.044, gunDark);
@@ -845,28 +1053,27 @@ export class WebGLRenderer {
         unlit: true,
       });
       drawVMPart(-0.04, -0.04, -0.14, 0.065, 0.06, 0.1, glove);
+      drawVMPart(-0.06, -0.08, -0.02, 0.075, 0.065, 0.16, sleeve);
     } else if (weaponId === 'shotgun') {
-      // Heavy double-tube shotgun
       drawVMPart(0, 0.01, 0.02, 0.084, 0.095, 0.34, gunDark);
-      drawVMPart(0, 0.035, -0.26, 0.038, 0.038, 0.3, gunMetal); // Barrel
-      drawVMPart(0, -0.006, -0.24, 0.034, 0.034, 0.26, gunDark); // Under-tube
-      drawVMPart(0, -0.01, -0.17, 0.074, 0.064, 0.14, accent); // Pump grip
+      drawVMPart(0, 0.035, -0.26, 0.038, 0.038, 0.3, gunMetal);
+      drawVMPart(0, -0.006, -0.24, 0.034, 0.034, 0.26, gunDark);
+      drawVMPart(0, -0.01, -0.17 + slidePull * 1.1, 0.074, 0.064, 0.14, accent); // Pump slide action
       drawVMPart(0, 0.072, 0.02, 0.036, 0.022, 0.04, [1.0, 0.5, 0.15, 1], {
         emissive: [0.8, 0.35, 0.05],
       });
       drawVMPart(-0.03, -0.045, -0.17, 0.075, 0.065, 0.12, glove);
+      drawVMPart(-0.06, -0.08, -0.04, 0.08, 0.07, 0.18, sleeve);
     } else {
-      // Sidearm Pistol
-      drawVMPart(0, 0.03, -0.03, 0.054, 0.054, 0.22, gunMetal); // Slide
-      drawVMPart(0, -0.002, -0.02, 0.048, 0.032, 0.19, gunDark); // Frame
-      drawVMPart(0, -0.06, 0.05, 0.044, 0.1, 0.055, accent); // Grip
+      drawVMPart(0, 0.03, -0.03 + slidePull, 0.054, 0.054, 0.22, gunMetal); // Blowback pistol slide
+      drawVMPart(0, -0.002, -0.02, 0.048, 0.032, 0.19, gunDark);
+      drawVMPart(0, -0.06 + magDrop * 0.7, 0.05, 0.044, 0.1, 0.055, accent);
       drawVMPart(0, 0.064, -0.12, 0.012, 0.014, 0.012, [0.2, 1.0, 0.6, 1], {
         emissive: [0.2, 1.0, 0.5],
         unlit: true,
       });
     }
 
-    // Muzzle flash star on barrel tip
     if (muzzleTimer > 0) {
       const tipZ = weaponId === 'sniper' ? -0.64 : weaponId === 'pistol' ? -0.18 : -0.46;
       const ms = 0.11 + (muzzleTimer / 0.055) * 0.08;
@@ -880,6 +1087,9 @@ export class WebGLRenderer {
   dispose() {
     const gl = this.gl;
     gl.deleteProgram(this.skyProg);
+    gl.deleteProgram(this.shadowProg);
     gl.deleteProgram(this.litProg);
+    if (this.shadowTex) gl.deleteTexture(this.shadowTex);
+    if (this.shadowFBO) gl.deleteFramebuffer(this.shadowFBO);
   }
 }
