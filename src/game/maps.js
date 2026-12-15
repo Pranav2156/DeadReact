@@ -1,5 +1,6 @@
 import { buildRampGeometry } from '../engine/meshBuilder.js';
 import { getRampSurfaceY, isWalkableLineClear } from './physics.js';
+import { buildExtraMaps } from './mapsExtra.js';
 
 function makeBox(xMin, xMax, yMin, yMax, zMin, zMax, tex, color, opts = {}) {
   return {
@@ -18,6 +19,8 @@ function makeBox(xMin, xMax, yMin, yMax, zMin, zMax, tex, color, opts = {}) {
     spec: opts.spec ?? 0.14,
     emissive: opts.emissive ?? [0, 0, 0],
     collider: opts.collider !== false,
+    isTerrain: opts.isTerrain === true,
+    skyline: opts.skyline === true,
     castShadow: opts.castShadow ?? (opts.collider !== false && yMin <= 0.05 && yMax > 0.35 && yMax < 7.2),
   };
 }
@@ -1460,6 +1463,24 @@ function buildOverpassApex() {
   });
 }
 
+const EXTRA_MAP_DEFINITIONS = buildExtraMaps({
+  makeBox,
+  makeCyl,
+  addPerimeter,
+  addBuilding,
+  addWalkthroughContainer,
+  addTruck,
+  addSedan,
+  addDrumCluster,
+  addSandbags,
+  addJerseyBarrier,
+  addPineTree,
+  addPalmTree,
+  addMarketStall,
+  addLampPost,
+  finalizeMap,
+});
+
 export const MAP_DEFINITIONS = [
   { id: 'bastion', name: 'Bastion Yard', size: '64×64m', desc: 'Logistics yard & warehouse', build: buildBastionYard },
   { id: 'foundry', name: 'Skyline Foundry', size: '96×96m', desc: 'Smelting plant & control rooms', build: buildSkylineFoundry },
@@ -1467,6 +1488,7 @@ export const MAP_DEFINITIONS = [
   { id: 'neondocks', name: 'Neon Docks', size: '108×108m', desc: 'Night harbor & freight yard', build: buildNeonDocks },
   { id: 'alpine', name: 'Alpine Outpost', size: '104×104m', desc: 'Pine forest, cabins & helipad', build: buildAlpineOutpost },
   { id: 'overpass', name: 'Overpass Apex', size: '112×112m', desc: 'Highway viaduct & gas plaza', build: buildOverpassApex },
+  ...EXTRA_MAP_DEFINITIONS,
 ];
 
 export function createMapById(mapId = 'bastion') {

@@ -159,7 +159,7 @@ export default function MainMenu({
               </div>
 
               <div>
-                <div className="dock-heading">Select Map (6 Arenas)</div>
+                <div className="dock-heading">Select Map ({MAP_DEFINITIONS.length} Arenas)</div>
                 <div className="map-grid">
                   {MAP_DEFINITIONS.map((m) => (
                     <button

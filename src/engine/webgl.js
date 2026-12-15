@@ -548,10 +548,10 @@ export class WebGLRenderer {
       gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
     };
 
-    // Map geometry casters (skip floor, tiny road paint, glass)
+    // Map geometry casters (skip floor, tiny road paint, glass, outer horizon skyline silhouettes)
     for (let i = 0; i < map.renderBlocks.length; i++) {
       const b = map.renderBlocks[i];
-      if (b.max[1] <= 0.05 || b.sy <= 0.05 || b.tex === 'glass') continue;
+      if (b.max[1] <= 0.05 || b.sy <= 0.05 || b.tex === 'glass' || b.skyline) continue;
       mat4Compose(this.modelMat, b.cx, b.cy, b.cz, 0, 0, 0, b.sx, b.sy, b.sz);
       drawShadowMesh(b.shape === 'cyl' ? this.meshes.cylinder : this.meshes.box);
     }

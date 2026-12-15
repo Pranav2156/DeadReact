@@ -144,7 +144,9 @@ export default function App() {
 
   const radarBlocks = useMemo(() => {
     void hud?.mapId;
-    return simRef.current.map.blocks.filter((b) => b.min[1] >= 0 && b.max[1] > 0.35 && b.sx >= 0.45 && b.sz >= 0.45);
+    return simRef.current.map.blocks.filter(
+      (b) => !b.isTerrain && b.min[1] >= 0 && b.max[1] > 0.35 && b.sx >= 0.45 && b.sz >= 0.45
+    );
   }, [hud?.mapId]);
 
   const handleUpdateConfig = useCallback((partial) => {

@@ -110,8 +110,8 @@ test('Procedural meshes have valid outward CCW triangle winding', () => {
   assertMeshWindingValid(ramp.mesh, 'Ramp');
 });
 
-test('All 6 maps have clear spawns, pickups, and 100% connected unobstructed waypoint graphs', () => {
-  assert.equal(MAP_DEFINITIONS.length, 6, 'Should have 6 total maps');
+test('All 11 maps have clear spawns, pickups, and 100% connected unobstructed waypoint graphs', () => {
+  assert.equal(MAP_DEFINITIONS.length, 11, 'Should have 11 total maps');
 
   for (const def of MAP_DEFINITIONS) {
     const map = createMapById(def.id);
