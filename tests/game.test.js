@@ -26,6 +26,7 @@ import {
   STAND_HEIGHT,
   getRampSurfaceY,
   isWalkableLineClear,
+  overlapsBlockXZ,
   raycastActors,
   raycastMap,
   resolveEntityMovement,
@@ -110,8 +111,8 @@ test('Procedural meshes have valid outward CCW triangle winding', () => {
   assertMeshWindingValid(ramp.mesh, 'Ramp');
 });
 
-test('All 11 maps have clear spawns, pickups, and 100% connected unobstructed waypoint graphs', () => {
-  assert.equal(MAP_DEFINITIONS.length, 11, 'Should have 11 total maps');
+test('All 12 maps have clear spawns, pickups, and 100% connected unobstructed waypoint graphs', () => {
+  assert.equal(MAP_DEFINITIONS.length, 12, 'Should have 12 total maps');
 
   for (const def of MAP_DEFINITIONS) {
     const map = createMapById(def.id);
@@ -123,12 +124,11 @@ test('All 11 maps have clear spawns, pickups, and 100% connected unobstructed wa
     for (const sp of map.spawns) {
       for (const b of map.blocks) {
         if (sp.y + 0.5 >= b.max[1] || sp.y + STAND_HEIGHT <= b.min[1]) continue;
-        const overlaps =
-          sp.x + PLAYER_RADIUS > b.min[0] &&
-          sp.x - PLAYER_RADIUS < b.max[0] &&
-          sp.z + PLAYER_RADIUS > b.min[2] &&
-          sp.z - PLAYER_RADIUS < b.max[2];
-        assert.equal(overlaps, false, `${def.id} spawn (${sp.x}, ${sp.z}) overlaps block`);
+        assert.equal(
+          overlapsBlockXZ(sp.x, sp.z, PLAYER_RADIUS, b),
+          false,
+          `${def.id} spawn (${sp.x}, ${sp.z}) overlaps block`
+        );
       }
       const fwd = getForwardVector(sp.yaw, 0);
       const wallHit = raycastMap([sp.x, sp.y + 1.4, sp.z], fwd, map, 4.0);
@@ -572,4 +572,42 @@ test('Viewmodel equip raise, look sway, strafe roll, and ejected brass shell cas
   sim.input.fireHeld = true;
   sim.step(0.02, true);
   assert.ok(sim.particles.some((pt) => pt.isShell && pt.spec > 0.8), 'Firing should eject brass shell casing');
+});
+
+test('Iron Yard angled hollow containers, ramps, skill jumps, and map sync maintain 1:1 collision', () => {
+  const map = createMapById('ironyard');
+  assert.equal(map.spawns.length, 12, 'Iron Yard should have 12 tactical spawns');
+
+  // Verify oriented blocks exist and fire ray passes cleanly along angled container axis while blocking walls
+  const rotatedWalls = map.blocks.filter((b) => Math.abs(b.rotY || 0) > 0.1);
+  assert.ok(rotatedWalls.length >= 6, 'Should include oriented walls for 2 hollow angled containers');
+
+  // Ray through Red container axis (offset corridor from (-28.9, -21.75) to (-24.6, -11.6)) should stay unobstructed
+  const dx = -24.6 - -28.9;
+  const dz = -11.6 - -21.75;
+  const len = Math.hypot(dx, dz);
+  const throughHit = raycastMap([-28.9, 1.4, -21.75], [dx / len, 0, dz / len], map, len);
+  assert.equal(throughHit, null, 'Bullets must pass cleanly through angled hollow container interior');
+
+  // Ray fired sideways directly into the Red angled container side wall (-27.2, -16.5) must hit at wall distance < 4m
+  const sideHit = raycastMap([-23.2, 1.4, -18.0], [-0.921, 0, 0.389], map, 6.0);
+  assert.ok(sideHit && sideHit.t < 3.6, 'Bullets must hit angled shipping container side wall');
+
+  // Entity walking into Mid South ramp climbs smoothly to Central Control Deck (y = 3.2)
+  const runner = {
+    x: 0,
+    y: 0,
+    z: 14.2,
+    vx: 0,
+    vy: 0,
+    vz: -8.5,
+    radius: PLAYER_RADIUS,
+    height: STAND_HEIGHT,
+    onGround: true,
+  };
+  for (let i = 0; i < 70; i++) {
+    runner.vz = -8.5;
+    resolveEntityMovement(runner, map, 0.02);
+  }
+  assert.ok(runner.y > 3.1 && runner.y <= 3.25, `Expected Mid deck y~3.2, got ${runner.y}`);
 });

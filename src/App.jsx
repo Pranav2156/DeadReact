@@ -144,9 +144,13 @@ export default function App() {
 
   const radarBlocks = useMemo(() => {
     void hud?.mapId;
-    return simRef.current.map.blocks.filter(
-      (b) => !b.isTerrain && b.min[1] >= 0 && b.max[1] > 0.35 && b.sx >= 0.45 && b.sz >= 0.45
-    );
+    return simRef.current.map.blocks.filter((b) => {
+      if (b.isTerrain || b.skyline || b.collider === false) return false;
+      if (b.min[1] < 0 || b.min[1] >= 5.0 || b.max[1] <= 0.35) return false;
+      const w = (b.halfX ?? b.sx * 0.5) * 2;
+      const d = (b.halfZ ?? b.sz * 0.5) * 2;
+      return Math.min(w, d) >= 0.2 && Math.max(w, d) >= 0.55;
+    });
   }, [hud?.mapId]);
 
   const handleUpdateConfig = useCallback((partial) => {

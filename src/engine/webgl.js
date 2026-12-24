@@ -105,6 +105,20 @@ precision highp float;
 void main() {}
 `;
 
+const SHADOW_INST_VS = `#version 300 es
+precision highp float;
+in vec3 aPosition;
+in vec4 aInstCol0;
+in vec4 aInstCol1;
+in vec4 aInstCol2;
+in vec4 aInstCol3;
+uniform mat4 uLightViewProj;
+void main() {
+  mat4 model = mat4(aInstCol0, aInstCol1, aInstCol2, aInstCol3);
+  gl_Position = uLightViewProj * model * vec4(aPosition, 1.0);
+}
+`;
+
 const LIT_VS = `#version 300 es
 precision highp float;
 in vec3 aPosition;
@@ -132,7 +146,76 @@ void main() {
 }
 `;
 
-const LIT_FS = `#version 300 es
+const LIT_INST_VS = `#version 300 es
+precision highp float;
+in vec3 aPosition;
+in vec3 aNormal;
+in vec2 aUv;
+in vec4 aInstCol0;
+in vec4 aInstCol1;
+in vec4 aInstCol2;
+in vec4 aInstCol3;
+in vec4 aInstColor;
+in vec4 aInstEmissiveScale;
+in vec2 aInstSpecWorld;
+
+uniform mat4 uViewProj;
+uniform mat4 uLightViewProj;
+
+out vec3 vWorldPos;
+out vec3 vNormal;
+out vec2 vUv;
+out vec4 vShadowPos;
+out vec4 vColor;
+out vec3 vEmissive;
+out float vTexScale;
+out float vSpecStrength;
+out float vWorldUV;
+
+void main() {
+  mat4 model = mat4(aInstCol0, aInstCol1, aInstCol2, aInstCol3);
+  vec4 worldPos = model * vec4(aPosition, 1.0);
+  vec3 worldNormal = normalize(mat3(model) * aNormal);
+  vWorldPos = worldPos.xyz;
+  vNormal = worldNormal;
+  vUv = aUv;
+  vShadowPos = uLightViewProj * vec4(worldPos.xyz + worldNormal * 0.06, 1.0);
+  vColor = aInstColor;
+  vEmissive = aInstEmissiveScale.rgb;
+  vTexScale = aInstEmissiveScale.w;
+  vSpecStrength = aInstSpecWorld.x;
+  vWorldUV = aInstSpecWorld.y;
+  gl_Position = uViewProj * worldPos;
+}
+`;
+
+function buildLitFS(instanced) {
+  const decls = instanced
+    ? `in vec4 vColor;
+in vec3 vEmissive;
+in float vTexScale;
+in float vSpecStrength;
+in float vWorldUV;
+#define M_COLOR vColor
+#define M_EMISSIVE vEmissive
+#define M_WORLD_UV vWorldUV
+#define M_TEX_SCALE vTexScale
+#define M_SPEC vSpecStrength
+#define M_UNLIT 0.0`
+    : `uniform vec4 uColor;
+uniform vec3 uEmissive;
+uniform float uWorldUV;
+uniform float uTexScale;
+uniform float uSpecStrength;
+uniform float uUnlit;
+#define M_COLOR uColor
+#define M_EMISSIVE uEmissive
+#define M_WORLD_UV uWorldUV
+#define M_TEX_SCALE uTexScale
+#define M_SPEC uSpecStrength
+#define M_UNLIT uUnlit`;
+
+  return `#version 300 es
 precision highp float;
 in vec3 vWorldPos;
 in vec3 vNormal;
@@ -144,12 +227,8 @@ uniform highp sampler2DShadow uShadowMap;
 uniform float uShadowEnabled;
 uniform float uShadowTexel;
 
-uniform vec4 uColor;
-uniform vec3 uEmissive;
-uniform float uWorldUV;
-uniform float uTexScale;
-uniform float uSpecStrength;
-uniform float uUnlit;
+${decls}
+
 uniform vec3 uCameraPos;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
@@ -193,26 +272,26 @@ vec3 acesToneMap(vec3 x) {
 void main() {
   vec3 n = normalize(vNormal);
   vec2 uv = vUv;
-  if (uWorldUV > 0.5) {
+  if (M_WORLD_UV > 0.5) {
     vec3 an = abs(n);
     if (an.y >= an.x && an.y >= an.z) {
-      uv = vWorldPos.xz * uTexScale;
+      uv = vWorldPos.xz * M_TEX_SCALE;
     } else if (an.x >= an.z) {
-      uv = vWorldPos.zy * uTexScale;
+      uv = vWorldPos.zy * M_TEX_SCALE;
     } else {
-      uv = vWorldPos.xy * uTexScale;
+      uv = vWorldPos.xy * M_TEX_SCALE;
     }
   } else {
-    uv = vUv * uTexScale;
+    uv = vUv * M_TEX_SCALE;
   }
 
   vec4 texel = texture(uTex, uv);
-  vec3 albedo = texel.rgb * uColor.rgb;
-  float alpha = texel.a * uColor.a;
+  vec3 albedo = texel.rgb * M_COLOR.rgb;
+  float alpha = texel.a * M_COLOR.a;
 
   vec3 lit;
-  if (uUnlit > 0.5) {
-    lit = albedo + uEmissive;
+  if (M_UNLIT > 0.5) {
+    lit = albedo + M_EMISSIVE;
   } else {
     vec3 sun = normalize(uSunDir);
     vec3 viewDir = normalize(uCameraPos - vWorldPos);
@@ -232,7 +311,7 @@ void main() {
     float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 3.2) * 0.12;
 
     vec3 halfVec = normalize(sun + viewDir);
-    float spec = pow(max(dot(n, halfVec), 0.0), 38.0) * uSpecStrength * shadow;
+    float spec = pow(max(dot(n, halfVec), 0.0), 38.0) * M_SPEC * shadow;
 
     vec3 flashLight = vec3(0.0);
     if (uFlashIntensity > 0.001) {
@@ -246,7 +325,7 @@ void main() {
     lit = albedo * (ambient + uSunColor * (diff + backFill) + flashLight)
         + uSunColor * spec
         + vec3(0.75, 0.85, 1.0) * fresnel
-        + uEmissive;
+        + M_EMISSIVE;
 
     lit = mix(lit, acesToneMap(lit * 1.08), 0.55);
   }
@@ -260,6 +339,10 @@ void main() {
   outColor = vec4(lit, alpha);
 }
 `;
+}
+
+const LIT_FS = buildLitFS(false);
+const LIT_INST_FS = buildLitFS(true);
 
 function compileShader(gl, type, source) {
   const shader = gl.createShader(type);
@@ -306,16 +389,18 @@ function createMeshVAO(gl, prog, geom) {
     gl.vertexAttribPointer(posLoc, 3, gl.FLOAT, false, 0, 0);
   }
 
+  let normBuf = null;
   if (normLoc >= 0 && geom.normals) {
-    const normBuf = gl.createBuffer();
+    normBuf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
     gl.bufferData(gl.ARRAY_BUFFER, geom.normals, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(normLoc);
     gl.vertexAttribPointer(normLoc, 3, gl.FLOAT, false, 0, 0);
   }
 
+  let uvBuf = null;
   if (uvLoc >= 0 && geom.uvs) {
-    const uvBuf = gl.createBuffer();
+    uvBuf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf);
     gl.bufferData(gl.ARRAY_BUFFER, geom.uvs, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(uvLoc);
@@ -327,7 +412,42 @@ function createMeshVAO(gl, prog, geom) {
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geom.indices, gl.STATIC_DRAW);
 
   gl.bindVertexArray(null);
-  return { vao, count: geom.indices.length };
+  return { vao, posBuf, normBuf, uvBuf, idxBuf, count: geom.indices.length };
+}
+
+function createInstancedBatchVAO(gl, prog, baseMesh, instanceData, strideBytes, setupAttribs) {
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+
+  const posLoc = gl.getAttribLocation(prog, 'aPosition');
+  const normLoc = gl.getAttribLocation(prog, 'aNormal');
+  const uvLoc = gl.getAttribLocation(prog, 'aUv');
+
+  if (posLoc >= 0 && baseMesh.posBuf) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, baseMesh.posBuf);
+    gl.enableVertexAttribArray(posLoc);
+    gl.vertexAttribPointer(posLoc, 3, gl.FLOAT, false, 0, 0);
+  }
+  if (normLoc >= 0 && baseMesh.normBuf) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, baseMesh.normBuf);
+    gl.enableVertexAttribArray(normLoc);
+    gl.vertexAttribPointer(normLoc, 3, gl.FLOAT, false, 0, 0);
+  }
+  if (uvLoc >= 0 && baseMesh.uvBuf) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, baseMesh.uvBuf);
+    gl.enableVertexAttribArray(uvLoc);
+    gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 0, 0);
+  }
+
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, baseMesh.idxBuf);
+
+  const instBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, instanceData, gl.STATIC_DRAW);
+  setupAttribs(strideBytes);
+
+  gl.bindVertexArray(null);
+  return { vao, instBuf, count: baseMesh.count };
 }
 
 export class WebGLRenderer {
@@ -345,7 +465,9 @@ export class WebGLRenderer {
 
     this.skyProg = createProgram(gl, SKY_VS, SKY_FS);
     this.shadowProg = createProgram(gl, SHADOW_VS, SHADOW_FS);
+    this.shadowInstProg = createProgram(gl, SHADOW_INST_VS, SHADOW_FS);
     this.litProg = createProgram(gl, LIT_VS, LIT_FS);
+    this.litInstProg = createProgram(gl, LIT_INST_VS, LIT_INST_FS);
 
     this.skyUniforms = {
       uViewProj: gl.getUniformLocation(this.skyProg, 'uViewProj'),
@@ -359,6 +481,10 @@ export class WebGLRenderer {
     this.shadowUniforms = {
       uModel: gl.getUniformLocation(this.shadowProg, 'uModel'),
       uLightViewProj: gl.getUniformLocation(this.shadowProg, 'uLightViewProj'),
+    };
+
+    this.shadowInstUniforms = {
+      uLightViewProj: gl.getUniformLocation(this.shadowInstProg, 'uLightViewProj'),
     };
 
     this.litUniforms = {
@@ -385,6 +511,23 @@ export class WebGLRenderer {
       uFlashIntensity: gl.getUniformLocation(this.litProg, 'uFlashIntensity'),
     };
 
+    this.litInstUniforms = {
+      uViewProj: gl.getUniformLocation(this.litInstProg, 'uViewProj'),
+      uLightViewProj: gl.getUniformLocation(this.litInstProg, 'uLightViewProj'),
+      uTex: gl.getUniformLocation(this.litInstProg, 'uTex'),
+      uShadowMap: gl.getUniformLocation(this.litInstProg, 'uShadowMap'),
+      uShadowEnabled: gl.getUniformLocation(this.litInstProg, 'uShadowEnabled'),
+      uShadowTexel: gl.getUniformLocation(this.litInstProg, 'uShadowTexel'),
+      uCameraPos: gl.getUniformLocation(this.litInstProg, 'uCameraPos'),
+      uSunDir: gl.getUniformLocation(this.litInstProg, 'uSunDir'),
+      uSunColor: gl.getUniformLocation(this.litInstProg, 'uSunColor'),
+      uFogColor: gl.getUniformLocation(this.litInstProg, 'uFogColor'),
+      uFogDensity: gl.getUniformLocation(this.litInstProg, 'uFogDensity'),
+      uFlashPos: gl.getUniformLocation(this.litInstProg, 'uFlashPos'),
+      uFlashColor: gl.getUniformLocation(this.litInstProg, 'uFlashColor'),
+      uFlashIntensity: gl.getUniformLocation(this.litInstProg, 'uFlashIntensity'),
+    };
+
     this.textures = createProceduralTextures(gl);
     this._initShadowMap(gl);
 
@@ -401,6 +544,9 @@ export class WebGLRenderer {
     };
 
     this.rampMeshes = [];
+    this.registeredMapRef = null;
+    this.staticShadowBatches = [];
+    this.staticLitBatches = [];
 
     this.projMat = mat4Create();
     this.viewMat = mat4Create();
@@ -455,6 +601,145 @@ export class WebGLRenderer {
 
     this.shadowSupported = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  _clearStaticBatches() {
+    const gl = this.gl;
+    for (const b of this.staticShadowBatches) {
+      gl.deleteVertexArray(b.vao);
+      gl.deleteBuffer(b.instBuf);
+    }
+    for (const b of this.staticLitBatches) {
+      gl.deleteVertexArray(b.vao);
+      gl.deleteBuffer(b.instBuf);
+    }
+    this.staticShadowBatches = [];
+    this.staticLitBatches = [];
+  }
+
+  registerMap(map) {
+    if (!map) return;
+    this.registerMapRamps(map.ramps);
+    this._buildStaticBatches(map);
+  }
+
+  _buildStaticBatches(map) {
+    if (this.registeredMapRef === map) return;
+    this.registeredMapRef = map;
+    this._clearStaticBatches();
+    const gl = this.gl;
+
+    // 1. Build hardware-instanced shadow caster batches (box casters + cylinder casters -> 2 draws!)
+    const shadowGroups = { box: [], cyl: [] };
+    // 2. Build hardware-instanced lit batches grouped by (shape|tex|decal)
+    const litGroups = new Map();
+
+    for (let i = 0; i < map.renderBlocks.length; i++) {
+      const b = map.renderBlocks[i];
+      const shapeKey = b.shape === 'cyl' ? 'cyl' : 'box';
+      if (!(b.max[1] <= 0.05 || b.sy <= 0.05 || b.tex === 'glass' || b.skyline)) {
+        shadowGroups[shapeKey].push(b);
+      }
+      const isDecal = b.sy <= 0.05 && !b.collider ? 1 : 0;
+      const gKey = `${shapeKey}|${b.tex}|${isDecal}`;
+      if (!litGroups.has(gKey)) {
+        litGroups.set(gKey, { shapeKey, tex: b.tex, isDecal: Boolean(isDecal), list: [] });
+      }
+      litGroups.get(gKey).list.push(b);
+    }
+
+    const tmpMat = mat4Create();
+    const shCols = [
+      gl.getAttribLocation(this.shadowInstProg, 'aInstCol0'),
+      gl.getAttribLocation(this.shadowInstProg, 'aInstCol1'),
+      gl.getAttribLocation(this.shadowInstProg, 'aInstCol2'),
+      gl.getAttribLocation(this.shadowInstProg, 'aInstCol3'),
+    ];
+    for (const shapeKey of ['box', 'cyl']) {
+      const list = shadowGroups[shapeKey];
+      if (!list.length) continue;
+      const data = new Float32Array(list.length * 16);
+      for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+        mat4Compose(tmpMat, b.cx, b.cy, b.cz, 0, b.rotY || 0, 0, b.sx, b.sy, b.sz);
+        data.set(tmpMat, i * 16);
+      }
+      const baseMesh = shapeKey === 'cyl' ? this.meshes.cylinder : this.meshes.box;
+      const batch = createInstancedBatchVAO(gl, this.shadowInstProg, baseMesh, data, 64, (stride) => {
+        for (let c = 0; c < 4; c++) {
+          if (shCols[c] >= 0) {
+            gl.enableVertexAttribArray(shCols[c]);
+            gl.vertexAttribPointer(shCols[c], 4, gl.FLOAT, false, stride, c * 16);
+            gl.vertexAttribDivisor(shCols[c], 1);
+          }
+        }
+      });
+      this.staticShadowBatches.push({ ...batch, instanceCount: list.length });
+    }
+
+    const lCols = [
+      gl.getAttribLocation(this.litInstProg, 'aInstCol0'),
+      gl.getAttribLocation(this.litInstProg, 'aInstCol1'),
+      gl.getAttribLocation(this.litInstProg, 'aInstCol2'),
+      gl.getAttribLocation(this.litInstProg, 'aInstCol3'),
+    ];
+    const lColor = gl.getAttribLocation(this.litInstProg, 'aInstColor');
+    const lEmScale = gl.getAttribLocation(this.litInstProg, 'aInstEmissiveScale');
+    const lSpecWorld = gl.getAttribLocation(this.litInstProg, 'aInstSpecWorld');
+
+    for (const grp of litGroups.values()) {
+      const list = grp.list;
+      const floatsPerInst = 26;
+      const data = new Float32Array(list.length * floatsPerInst);
+      for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+        const off = i * floatsPerInst;
+        mat4Compose(tmpMat, b.cx, b.cy, b.cz, 0, b.rotY || 0, 0, b.sx, b.sy, b.sz);
+        data.set(tmpMat, off);
+        data[off + 16] = b.color[0];
+        data[off + 17] = b.color[1];
+        data[off + 18] = b.color[2];
+        data[off + 19] = b.color[3] ?? 1.0;
+        const em = b.emissive || [0, 0, 0];
+        data[off + 20] = em[0];
+        data[off + 21] = em[1];
+        data[off + 22] = em[2];
+        data[off + 23] = b.texScale ?? 0.35;
+        data[off + 24] = b.spec ?? 0.12;
+        data[off + 25] = grp.shapeKey !== 'cyl' ? 1.0 : 0.0;
+      }
+      const baseMesh = grp.shapeKey === 'cyl' ? this.meshes.cylinder : this.meshes.box;
+      const batch = createInstancedBatchVAO(gl, this.litInstProg, baseMesh, data, floatsPerInst * 4, (stride) => {
+        for (let c = 0; c < 4; c++) {
+          if (lCols[c] >= 0) {
+            gl.enableVertexAttribArray(lCols[c]);
+            gl.vertexAttribPointer(lCols[c], 4, gl.FLOAT, false, stride, c * 16);
+            gl.vertexAttribDivisor(lCols[c], 1);
+          }
+        }
+        if (lColor >= 0) {
+          gl.enableVertexAttribArray(lColor);
+          gl.vertexAttribPointer(lColor, 4, gl.FLOAT, false, stride, 64);
+          gl.vertexAttribDivisor(lColor, 1);
+        }
+        if (lEmScale >= 0) {
+          gl.enableVertexAttribArray(lEmScale);
+          gl.vertexAttribPointer(lEmScale, 4, gl.FLOAT, false, stride, 80);
+          gl.vertexAttribDivisor(lEmScale, 1);
+        }
+        if (lSpecWorld >= 0) {
+          gl.enableVertexAttribArray(lSpecWorld);
+          gl.vertexAttribPointer(lSpecWorld, 2, gl.FLOAT, false, stride, 96);
+          gl.vertexAttribDivisor(lSpecWorld, 1);
+        }
+      });
+      this.staticLitBatches.push({
+        ...batch,
+        tex: grp.tex,
+        isDecal: grp.isDecal,
+        instanceCount: list.length,
+      });
+    }
   }
 
   registerMapRamps(ramps) {
@@ -538,6 +823,17 @@ export class WebGLRenderer {
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(1.8, 3.0);
 
+    // Instanced static map shadow casters (2 draws total!)
+    this._buildStaticBatches(map);
+    gl.useProgram(this.shadowInstProg);
+    this.boundVao = null;
+    gl.uniformMatrix4fv(this.shadowInstUniforms.uLightViewProj, false, this.lightViewProjMat);
+    for (let i = 0; i < this.staticShadowBatches.length; i++) {
+      const batch = this.staticShadowBatches[i];
+      this._bindMesh(batch);
+      gl.drawElementsInstanced(gl.TRIANGLES, batch.count, gl.UNSIGNED_SHORT, 0, batch.instanceCount);
+    }
+
     gl.useProgram(this.shadowProg);
     gl.uniformMatrix4fv(this.shadowUniforms.uLightViewProj, false, this.lightViewProjMat);
     this.boundVao = null;
@@ -547,14 +843,6 @@ export class WebGLRenderer {
       gl.uniformMatrix4fv(this.shadowUniforms.uModel, false, this.modelMat);
       gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
     };
-
-    // Map geometry casters (skip floor, tiny road paint, glass, outer horizon skyline silhouettes)
-    for (let i = 0; i < map.renderBlocks.length; i++) {
-      const b = map.renderBlocks[i];
-      if (b.max[1] <= 0.05 || b.sy <= 0.05 || b.tex === 'glass' || b.skyline) continue;
-      mat4Compose(this.modelMat, b.cx, b.cy, b.cz, 0, 0, 0, b.sx, b.sy, b.sz);
-      drawShadowMesh(b.shape === 'cyl' ? this.meshes.cylinder : this.meshes.box);
-    }
 
     mat4Compose(this.modelMat, 0, 0, 0, 0, 0, 0, 1, 1, 1);
     for (let i = 0; i < this.rampMeshes.length; i++) {
@@ -644,7 +932,48 @@ export class WebGLRenderer {
     gl.depthMask(true);
     gl.enable(gl.CULL_FACE);
 
-    // 2. World Geometry Pass with Real PCF Shadow Mapping
+    // 2. Static Map Geometry Pass (Hardware Instanced per shape/tex/decal batch!)
+    this._buildStaticBatches(map);
+    gl.useProgram(this.litInstProg);
+    this.boundVao = null;
+    this.boundTex = null;
+    const iu = this.litInstUniforms;
+    gl.uniform1i(iu.uTex, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
+    gl.uniform1i(iu.uShadowMap, 1);
+    gl.uniform1f(iu.uShadowEnabled, this.shadowSupported ? 1.0 : 0.0);
+    gl.uniform1f(iu.uShadowTexel, 1.0 / this.shadowSize);
+    gl.uniformMatrix4fv(iu.uLightViewProj, false, this.lightViewProjMat);
+    gl.uniformMatrix4fv(iu.uViewProj, false, this.viewProjMat);
+    gl.uniform3fv(iu.uCameraPos, cameraPos);
+    gl.uniform3fv(iu.uSunDir, this.sunDir);
+    gl.uniform3fv(iu.uSunColor, sunColor);
+    gl.uniform3fv(iu.uFogColor, this.fogColor);
+    gl.uniform1f(iu.uFogDensity, fogDensity);
+    if (muzzleFlash && muzzleFlash.intensity > 0.01) {
+      gl.uniform3fv(iu.uFlashPos, muzzleFlash.pos);
+      gl.uniform3f(iu.uFlashColor, 1.0, 0.72, 0.25);
+      gl.uniform1f(iu.uFlashIntensity, muzzleFlash.intensity);
+    } else {
+      gl.uniform1f(iu.uFlashIntensity, 0.0);
+    }
+
+    for (let i = 0; i < this.staticLitBatches.length; i++) {
+      const batch = this.staticLitBatches[i];
+      if (batch.isDecal) {
+        gl.enable(gl.POLYGON_OFFSET_FILL);
+        gl.polygonOffset(-1.5, -1.5);
+      }
+      this._bindMesh(batch);
+      this._bindTex(batch.tex);
+      gl.drawElementsInstanced(gl.TRIANGLES, batch.count, gl.UNSIGNED_SHORT, 0, batch.instanceCount);
+      if (batch.isDecal) {
+        gl.disable(gl.POLYGON_OFFSET_FILL);
+      }
+    }
+
+    // 3. Dynamic Entities, Ramps, Pickups, Tracers & Viewmodel Pass
     gl.useProgram(this.litProg);
     this.boundVao = null;
     this.boundTex = null;
@@ -670,26 +999,6 @@ export class WebGLRenderer {
       gl.uniform1f(u.uFlashIntensity, muzzleFlash.intensity);
     } else {
       gl.uniform1f(u.uFlashIntensity, 0.0);
-    }
-
-    // Map blocks (with crisp polygon offset on thin road markings so zero Z-fighting!)
-    for (let i = 0; i < map.renderBlocks.length; i++) {
-      const b = map.renderBlocks[i];
-      const isOverlayDecal = b.sy <= 0.05 && !b.collider;
-      if (isOverlayDecal) {
-        gl.enable(gl.POLYGON_OFFSET_FILL);
-        gl.polygonOffset(-1.5, -1.5);
-      }
-      mat4Compose(this.modelMat, b.cx, b.cy, b.cz, 0, 0, 0, b.sx, b.sy, b.sz);
-      this._drawMesh(b.shape === 'cyl' ? this.meshes.cylinder : this.meshes.box, b.tex, b.color, {
-        worldUV: b.shape !== 'cyl',
-        texScale: b.texScale ?? 0.35,
-        spec: b.spec ?? 0.12,
-        emissive: b.emissive,
-      });
-      if (isOverlayDecal) {
-        gl.disable(gl.POLYGON_OFFSET_FILL);
-      }
     }
 
     // Ramps
@@ -1086,9 +1395,12 @@ export class WebGLRenderer {
 
   dispose() {
     const gl = this.gl;
+    this._clearStaticBatches();
     gl.deleteProgram(this.skyProg);
     gl.deleteProgram(this.shadowProg);
+    gl.deleteProgram(this.shadowInstProg);
     gl.deleteProgram(this.litProg);
+    gl.deleteProgram(this.litInstProg);
     if (this.shadowTex) gl.deleteTexture(this.shadowTex);
     if (this.shadowFBO) gl.deleteFramebuffer(this.shadowFBO);
   }

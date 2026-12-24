@@ -30,7 +30,7 @@ export default function GameCanvas({
     try {
       renderer = new WebGLRenderer(canvas);
       registeredMap = simRef.current.map;
-      renderer.registerMapRamps(registeredMap.ramps);
+      renderer.registerMap(registeredMap);
     } catch (err) {
       onError?.(err.message || 'WebGL2 initialization failed');
       return undefined;
@@ -246,7 +246,7 @@ export default function GameCanvas({
       const sim = simRef.current;
       if (registeredMap !== sim.map) {
         registeredMap = sim.map;
-        renderer.registerMapRamps(registeredMap.ramps);
+        renderer.registerMap(registeredMap);
       }
 
       const isPlaying = phaseRef.current === 'playing';

@@ -115,16 +115,33 @@ export default function HUD({ hud, showScoreboard, pointerLocked, mapBlocks, mob
       <div className="hud-radar">
         <svg width="124" height="124" viewBox={`${vbMin} ${vbMin} ${vbSpan} ${vbSpan}`}>
           <rect x={-half} y={-half} width={half * 2} height={half * 2} fill="#0e1218" />
-          {mapBlocks.map((b, i) => (
-            <rect
-              key={i}
-              x={b.min[0]}
-              y={b.min[2]}
-              width={b.sx}
-              height={b.sz}
-              fill="rgba(148,163,184,0.28)"
-            />
-          ))}
+          {mapBlocks.map((b, i) => {
+            const w = b.rotY ? b.halfX * 2 : b.sx;
+            const d = b.rotY ? b.halfZ * 2 : b.sz;
+            const x = b.rotY ? b.cx - b.halfX : b.min[0];
+            const y = b.rotY ? b.cz - b.halfZ : b.min[2];
+            const xform = b.rotY ? `rotate(${(-b.rotY * 180) / Math.PI}, ${b.cx}, ${b.cz})` : undefined;
+            const isOrange = b.color && b.color[0] > 0.72 && b.color[2] < 0.3;
+            const isCyan = b.color && b.color[2] > 0.65 && b.color[0] < 0.3;
+            const fill = b.min[1] >= 2.2
+              ? 'rgba(203,213,225,0.36)'
+              : isOrange
+                ? 'rgba(249,115,22,0.44)'
+                : isCyan
+                  ? 'rgba(56,189,248,0.40)'
+                  : 'rgba(148,163,184,0.28)';
+            return (
+              <rect
+                key={i}
+                x={x}
+                y={y}
+                width={w}
+                height={d}
+                transform={xform}
+                fill={fill}
+              />
+            );
+          })}
           {hud.pickups.map(
             (pk, i) =>
               pk.active && (

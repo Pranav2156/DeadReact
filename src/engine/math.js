@@ -284,6 +284,45 @@ export function rayVsAABB(origin, dir, min, max, maxDist = Infinity) {
   return { t: tmin, nx, ny, nz };
 }
 
+/**
+ * Exact ray vs Y-rotated OBB matching mat4Compose(0, b.rotY, 0).
+ */
+export function rayVsOBB(origin, dir, b, maxDist = Infinity) {
+  if (!b.rotY) return rayVsAABB(origin, dir, b.min, b.max, maxDist);
+  // Broad-phase reject using enclosing world AABB
+  if (!rayVsAABB(origin, dir, b.min, b.max, maxDist)) return null;
+
+  const cos = b.cosY ?? Math.cos(b.rotY);
+  const sin = b.sinY ?? Math.sin(b.rotY);
+  const ox = origin[0] - b.cx;
+  const oy = origin[1] - b.cy;
+  const oz = origin[2] - b.cz;
+  const dx = dir[0];
+  const dy = dir[1];
+  const dz = dir[2];
+
+  // World -> local box space (inverse of Ry(rotY): lx = x*cos - z*sin, lz = x*sin + z*cos)
+  const lOrig = [ox * cos - oz * sin, oy, ox * sin + oz * cos];
+  const lDir = [dx * cos - dz * sin, dy, dx * sin + dz * cos];
+  const halfY = b.sy * 0.5;
+  const hit = rayVsAABB(
+    lOrig,
+    lDir,
+    [-b.halfX, -halfY, -b.halfZ],
+    [b.halfX, halfY, b.halfZ],
+    maxDist
+  );
+  if (!hit) return null;
+
+  // Rotate local hit normal back to world space
+  return {
+    t: hit.t,
+    nx: hit.nx * cos + hit.nz * sin,
+    ny: hit.ny,
+    nz: -hit.nx * sin + hit.nz * cos,
+  };
+}
+
 export function rayVsSphere(origin, dir, center, radius, maxDist = Infinity) {
   const ox = origin[0] - center[0];
   const oy = origin[1] - center[1];

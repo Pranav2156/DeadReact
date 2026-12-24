@@ -1,17 +1,44 @@
 import { buildRampGeometry } from '../engine/meshBuilder.js';
-import { getRampSurfaceY, isWalkableLineClear } from './physics.js';
+import { getRampSurfaceY, isWalkableLineClear, overlapsBlockXZ } from './physics.js';
 import { buildExtraMaps } from './mapsExtra.js';
+import { buildIronYardMap } from './mapsIronYard.js';
 
 function makeBox(xMin, xMax, yMin, yMax, zMin, zMax, tex, color, opts = {}) {
+  const cx = (xMin + xMax) * 0.5;
+  const cy = (yMin + yMax) * 0.5;
+  const cz = (zMin + zMax) * 0.5;
+  const sx = xMax - xMin;
+  const sy = yMax - yMin;
+  const sz = zMax - zMin;
+  const rotY = opts.rotY || 0;
+  let minX = xMin, maxX = xMax, minZ = zMin, maxZ = zMax;
+  let cosY = 1, sinY = 0;
+  const halfX = sx * 0.5;
+  const halfZ = sz * 0.5;
+  if (Math.abs(rotY) > 1e-4) {
+    cosY = Math.cos(rotY);
+    sinY = Math.sin(rotY);
+    const extX = Math.abs(cosY) * halfX + Math.abs(sinY) * halfZ;
+    const extZ = Math.abs(sinY) * halfX + Math.abs(cosY) * halfZ;
+    minX = cx - extX;
+    maxX = cx + extX;
+    minZ = cz - extZ;
+    maxZ = cz + extZ;
+  }
   return {
-    min: [xMin, yMin, zMin],
-    max: [xMax, yMax, zMax],
-    cx: (xMin + xMax) * 0.5,
-    cy: (yMin + yMax) * 0.5,
-    cz: (zMin + zMax) * 0.5,
-    sx: xMax - xMin,
-    sy: yMax - yMin,
-    sz: zMax - zMin,
+    min: [minX, yMin, minZ],
+    max: [maxX, yMax, maxZ],
+    cx,
+    cy,
+    cz,
+    sx,
+    sy,
+    sz,
+    halfX,
+    halfZ,
+    rotY,
+    cosY,
+    sinY,
     tex,
     color,
     shape: opts.shape || 'box',
@@ -23,6 +50,36 @@ function makeBox(xMin, xMax, yMin, yMax, zMin, zMax, tex, color, opts = {}) {
     skyline: opts.skyline === true,
     castShadow: opts.castShadow ?? (opts.collider !== false && yMin <= 0.05 && yMax > 0.35 && yMax < 7.2),
   };
+}
+
+function makeRotatedBox(cx, cz, sx, sy, sz, y0, rotY, tex, color, opts = {}) {
+  return makeBox(cx - sx * 0.5, cx + sx * 0.5, y0, y0 + sy, cz - sz * 0.5, cz + sz * 0.5, tex, color, {
+    ...opts,
+    rotY,
+  });
+}
+
+function addOrientedContainer(blocks, cx, cz, rotY, color, opts = {}) {
+  const len = opts.len ?? 7.2;
+  const w = opts.w ?? 3.0;
+  const h = opts.h ?? 2.85;
+  const t = opts.t ?? 0.24;
+  const y0 = opts.y0 ?? 0;
+  const cos = Math.cos(rotY);
+  const sin = Math.sin(rotY);
+  const toWorld = (lx, lz) => [cx + lx * cos + lz * sin, cz - lx * sin + lz * cos];
+
+  // Side walls (open ends along Z so players & bullets pass right through at angle rotY)
+  const [lxW, lzW] = toWorld(-(w * 0.5 - t * 0.5), 0);
+  const [lxE, lzE] = toWorld(w * 0.5 - t * 0.5, 0);
+  blocks.push(makeRotatedBox(lxW, lzW, t, h, len, y0, rotY, 'container', color, { texScale: 0.45 }));
+  blocks.push(makeRotatedBox(lxE, lzE, t, h, len, y0, rotY, 'container', color, { texScale: 0.45 }));
+  blocks.push(makeRotatedBox(cx, cz, w, t + 0.06, len, y0 + h - t, rotY, 'container', color, { texScale: 0.45, castShadow: false }));
+
+  if (opts.interiorCrate) {
+    const [kx, kz] = toWorld(-(w * 0.5 - t - 0.46), 0);
+    blocks.push(makeRotatedBox(kx, kz, 0.9, 1.05, 1.1, y0, rotY, 'crate', [0.80, 0.63, 0.40, 1], { castShadow: false }));
+  }
 }
 
 function makeCyl(cx, cz, radius, yMin, yMax, tex, color, opts = {}) {
@@ -279,7 +336,7 @@ function hasFloorSupport(x, z, y, colliders, ramps) {
   if (Math.abs(y) < 0.08) return true;
   for (let i = 0; i < colliders.length; i++) {
     const b = colliders[i];
-    if (Math.abs(b.max[1] - y) < 0.25 && x >= b.min[0] && x <= b.max[0] && z >= b.min[2] && z <= b.max[2]) {
+    if (Math.abs(b.max[1] - y) < 0.25 && overlapsBlockXZ(x, z, 0.05, b)) {
       return true;
     }
   }
@@ -1463,6 +1520,26 @@ function buildOverpassApex() {
   });
 }
 
+const IRON_YARD_HELPER_BAG = {
+  makeBox,
+  makeRotatedBox,
+  makeCyl,
+  addPerimeter,
+  addBuilding,
+  addWalkthroughContainer,
+  addOrientedContainer,
+  addTruck,
+  addSedan,
+  addDrumCluster,
+  addSandbags,
+  addJerseyBarrier,
+  addPineTree,
+  addPalmTree,
+  addMarketStall,
+  addLampPost,
+  finalizeMap,
+};
+
 const EXTRA_MAP_DEFINITIONS = buildExtraMaps({
   makeBox,
   makeCyl,
@@ -1483,6 +1560,7 @@ const EXTRA_MAP_DEFINITIONS = buildExtraMaps({
 
 export const MAP_DEFINITIONS = [
   { id: 'bastion', name: 'Bastion Yard', size: '64×64m', desc: 'Logistics yard & warehouse', build: buildBastionYard },
+  { id: 'ironyard', name: 'Iron Yard', size: '72×72m', desc: '3-lane industrial foundry & cargo', build: () => buildIronYardMap(IRON_YARD_HELPER_BAG) },
   { id: 'foundry', name: 'Skyline Foundry', size: '96×96m', desc: 'Smelting plant & control rooms', build: buildSkylineFoundry },
   { id: 'citadel', name: 'Desert Citadel', size: '104×104m', desc: 'Sandstone village & bazaar', build: buildDesertCitadel },
   { id: 'neondocks', name: 'Neon Docks', size: '108×108m', desc: 'Night harbor & freight yard', build: buildNeonDocks },

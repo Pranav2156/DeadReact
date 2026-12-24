@@ -282,6 +282,22 @@ export default function MainMenu({
                     <p style={{ fontSize: 12, color: '#8c96a6', marginBottom: 10 }}>
                       Create a 5-character room code so friends can join your lobby on LAN or browser tabs.
                     </p>
+                    <div className="dock-heading" style={{ marginBottom: 6 }}>
+                      Host Map ({currentMapMeta.name})
+                    </div>
+                    <div className="map-grid" style={{ maxHeight: 152, overflowY: 'auto', marginBottom: 10 }}>
+                      {MAP_DEFINITIONS.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          className={`map-tile ${config.mapId === m.id ? 'selected' : ''}`}
+                          onClick={() => onUpdateConfig({ mapId: m.id })}
+                        >
+                          <div className="map-tile-name">{m.name}</div>
+                          <div className="map-tile-size">{m.size}</div>
+                        </button>
+                      ))}
+                    </div>
                     <label className="check-row" style={{ marginBottom: 10 }}>
                       <input
                         type="checkbox"
@@ -420,7 +436,7 @@ export default function MainMenu({
                         color: '#cbd5e1',
                       }}
                     >
-                      Waiting for Host to launch <b>{currentMapMeta.name}</b> ({roomState.mode.toUpperCase()})...
+                      Waiting for Host to launch <b>{currentMapMeta.name}</b> ({currentMapMeta.size} · {roomState.mode.toUpperCase()})...
                     </div>
                   )}
                 </>
